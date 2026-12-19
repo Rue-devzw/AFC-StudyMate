@@ -11,7 +11,7 @@ void main() {
     test('uses canonical titles for question-only Discovery lessons', () async {
       final database = AppDatabase();
       final discoveryJson = await File(
-        '/Users/Strive/Projects/AFC-StudyMate/assets/data/discovery_lessons.json',
+        'assets/data/discovery_lessons.json',
       ).readAsString();
 
       await database.importLessonsFromAsset(

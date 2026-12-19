@@ -4,6 +4,7 @@ import 'package:afc_studymate/data/drift/app_database.dart';
 import 'package:afc_studymate/data/models/enums.dart';
 import 'package:afc_studymate/data/models/user_profile.dart';
 import 'package:afc_studymate/data/services/notification_service.dart';
+import 'package:afc_studymate/features/onboarding/onboarding_providers.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,6 +13,9 @@ final onboardingControllerProvider =
       return OnboardingController(
         database: ref.read(appDatabaseProvider),
         notificationService: ref.read(notificationServiceProvider),
+        onCompleted: () {
+          ref.read(onboardingCompletedProvider.notifier).state = true;
+        },
       );
     });
 
@@ -21,9 +25,9 @@ class OnboardingState {
     this.role = Role.learner,
     this.track = Track.beginners,
     this.translation = Translation.kjv,
-    this.sundayReminder = true,
-    this.discoveryReminder = true,
-    this.dailyReminder = true,
+    this.sundayReminder = false,
+    this.discoveryReminder = false,
+    this.dailyReminder = false,
     this.completed = false,
   });
 
@@ -63,10 +67,12 @@ class OnboardingController extends StateNotifier<OnboardingState> {
   OnboardingController({
     required this.database,
     required this.notificationService,
+    this.onCompleted,
   }) : super(const OnboardingState());
 
   final AppDatabase database;
   final NotificationService notificationService;
+  final void Function()? onCompleted;
 
   void updateName(String name) => state = state.copyWith(name: name);
 
@@ -91,20 +97,24 @@ class OnboardingController extends StateNotifier<OnboardingState> {
     }
 
     final snapshot = state;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('hasCompletedSetup', true);
     state = state.copyWith(completed: true);
+    onCompleted?.call();
 
     unawaited(_finalizeSetup(snapshot));
   }
 
   Future<void> _finalizeSetup(OnboardingState snapshot) async {
+    await _persistPreferences(snapshot);
+
     final profile = UserProfile(
       userId: 'local_user',
       name: snapshot.name.isEmpty ? 'Learner' : snapshot.name,
       role: snapshot.role,
       targetTrack: snapshot.track,
       translation: snapshot.translation,
+      followedTracks: [snapshot.track, Track.daybreak, Track.discovery],
+      followedSince: {for (final t in [snapshot.track, Track.daybreak, Track.discovery]) t.name: DateTime.now().toIso8601String()},
+      showTeacherGuides: snapshot.role == Role.teacher,
     );
 
     try {
@@ -129,20 +139,6 @@ class OnboardingController extends StateNotifier<OnboardingState> {
     } catch (_) {
       // Setup persistence should not block app entry.
     }
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('reminder_enabled', snapshot.dailyReminder);
-    await prefs.setInt('reminder_hour', 6);
-    await prefs.setInt('reminder_minute', 0);
-    await prefs.setBool('sunday_reminder_enabled', snapshot.sundayReminder);
-    await prefs.setInt('sunday_reminder_hour', 8);
-    await prefs.setInt('sunday_reminder_minute', 0);
-    await prefs.setBool(
-      'discovery_reminder_enabled',
-      snapshot.discoveryReminder,
-    );
-    await prefs.setInt('discovery_reminder_hour', 18);
-    await prefs.setInt('discovery_reminder_minute', 0);
 
     final hasAnyReminder =
         snapshot.dailyReminder ||
@@ -183,6 +179,27 @@ class OnboardingController extends StateNotifier<OnboardingState> {
       }
     } catch (_) {
       // Notifications are best effort and non-blocking.
+    }
+  }
+
+  Future<void> _persistPreferences(OnboardingState snapshot) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('hasCompletedSetup', true);
+      await prefs.setBool('reminder_enabled', snapshot.dailyReminder);
+      await prefs.setInt('reminder_hour', 6);
+      await prefs.setInt('reminder_minute', 0);
+      await prefs.setBool('sunday_reminder_enabled', snapshot.sundayReminder);
+      await prefs.setInt('sunday_reminder_hour', 8);
+      await prefs.setInt('sunday_reminder_minute', 0);
+      await prefs.setBool(
+        'discovery_reminder_enabled',
+        snapshot.discoveryReminder,
+      );
+      await prefs.setInt('discovery_reminder_hour', 18);
+      await prefs.setInt('discovery_reminder_minute', 0);
+    } catch (_) {
+      // Preference writes are best effort and must not block app entry.
     }
   }
 }

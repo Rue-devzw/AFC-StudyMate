@@ -5,6 +5,8 @@ import 'package:afc_studymate/data/services/app_bootstrap_service.dart';
 import 'package:afc_studymate/data/services/asset_pack_service.dart';
 import 'package:afc_studymate/data/services/notification_service.dart';
 import 'package:afc_studymate/data/services/push_messaging_service.dart';
+import 'package:afc_studymate/features/onboarding/onboarding_providers.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:logger/logger.dart';
@@ -43,7 +45,6 @@ void main() {
     addTearDown(container.dispose);
 
     final router = container.read(appRouterProvider);
-    addTearDown(router.dispose);
 
     expect(
       router.routeInformationProvider.value.uri.toString(),
@@ -62,7 +63,48 @@ void main() {
     addTearDown(container.dispose);
 
     final router = container.read(appRouterProvider);
-    addTearDown(router.dispose);
+
+    expect(
+      router.routeInformationProvider.value.uri.toString(),
+      '/home/today',
+    );
+  });
+
+  testWidgets('router guards onboarding routes using completion status', (
+    tester,
+  ) async {
+    final container = ProviderContainer(
+      overrides: [
+        appBootstrapServiceProvider.overrideWithValue(
+          _FakeBootstrapService(firstRun: true),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final router = container.read(appRouterProvider);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      router.routeInformationProvider.value.uri.toString(),
+      '/onboarding',
+    );
+
+    router.go('/home/today');
+    await tester.pump();
+    expect(
+      router.routeInformationProvider.value.uri.toString(),
+      '/onboarding',
+    );
+
+    container.read(onboardingCompletedProvider.notifier).state = true;
+    await tester.pump();
 
     expect(
       router.routeInformationProvider.value.uri.toString(),

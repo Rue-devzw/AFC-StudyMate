@@ -1,4 +1,3 @@
-import 'package:afc_studymate/data/models/enums.dart';
 import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/data/providers/user_providers.dart';
 import 'package:afc_studymate/data/repositories/lesson_pdf_repository.dart';
@@ -11,10 +10,14 @@ class LessonDocumentActions extends ConsumerWidget {
   const LessonDocumentActions({
     required this.lesson,
     super.key,
+    this.showAll = false,
+    this.fromMenu = false,
     this.padding = const EdgeInsets.fromLTRB(16, 16, 16, 8),
   });
 
   final Lesson lesson;
+  final bool showAll;
+  final bool fromMenu;
   final EdgeInsetsGeometry padding;
 
   @override
@@ -22,7 +25,7 @@ class LessonDocumentActions extends ConsumerWidget {
     final repository = ref.read(lessonPdfRepositoryProvider);
     final studentPdf = repository.studentPdfForLesson(lesson);
     final profile = ref.watch(userProfileProvider).valueOrNull;
-    final teacherGuide = profile?.role == Role.teacher
+    final teacherGuide = showAll || (profile?.showTeacherGuides ?? false)
         ? repository.teacherGuideForLesson(lesson)
         : null;
 
@@ -54,8 +57,11 @@ class LessonDocumentActions extends ConsumerWidget {
   }
 
   void _openPdf(BuildContext context, LessonPdfDocument document) {
-    context.pushNamed(
+    final router = GoRouter.of(context);
+    if (fromMenu) Navigator.pop(context);
+    router.pushNamed(
       PdfViewerScreen.routeName,
+      extra: lesson,
       queryParameters: {
         'path': document.path,
         'title': document.title,

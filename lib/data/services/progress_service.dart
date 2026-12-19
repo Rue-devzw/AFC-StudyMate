@@ -32,7 +32,7 @@ class ProgressService {
     await recordComplete(
       userId: userId,
       lessonId: lessonId,
-      track: _inferTrackFromLessonId(lessonId),
+      track: trackFromId(lessonId) ?? Track.search,
       score: score,
     );
   }
@@ -45,18 +45,23 @@ class ProgressService {
     double? score,
   }) async {
     final now = DateTime.now();
-    final progressList = await getUserProgress(userId);
+    final owner = userId == 'local_user' ? database.activeProfileId : userId;
+    final progressList = await database.getProgressForUser(
+      owner,
+      resolveAlias: false,
+    );
+    if (progressList.any((p) => p.lessonId == lessonId)) return;
     final completed = completedAt ?? now;
     final streak = _calculateStreak(progressList, completed);
 
     final progress = Progress(
-      userId: userId,
+      userId: owner,
       lessonId: lessonId,
       completedAt: completed,
       score: score,
       streakCount: streak,
     );
-    await database.upsertProgress(progress);
+    await database.upsertProgress(progress, resolveAlias: false);
     await analyticsService.logLessonCompleted(
       lessonId: lessonId,
       track: track,
@@ -102,30 +107,26 @@ class ProgressService {
     for (final p in progress) {
       // Attempt to look up the lesson to get its track name
       final lesson = await lessonRepository.getLessonById(p.lessonId);
-      final label = lesson?.track.name ?? _inferType(p.lessonId);
+      final label = (lesson?.track ?? trackFromId(p.lessonId))?.name ?? 'Other';
       counts[label] = (counts[label] ?? 0) + 1;
     }
     return counts;
   }
 
-  String _inferType(String lessonId) {
-    if (lessonId.startsWith('search')) return Track.search.name;
-    if (lessonId.startsWith('answer')) return Track.answer.name;
-    if (lessonId.startsWith('beginners')) return Track.beginners.name;
-    if (lessonId.startsWith('primary')) return Track.primaryPals.name;
-    if (lessonId.startsWith('discovery')) return Track.discovery.name;
-    if (lessonId.startsWith('daybreak')) return Track.daybreak.name;
-    return 'Other';
-  }
-
-  Track _inferTrackFromLessonId(String lessonId) {
-    if (lessonId.startsWith('search')) return Track.search;
+  /// Some titles were stored using workbook numbers before series prefixes.
+  static Track? trackFromId(String lessonId) {
+    if (lessonId.startsWith('lesson_') || lessonId.startsWith('search')) {
+      return Track.search;
+    }
     if (lessonId.startsWith('answer')) return Track.answer;
     if (lessonId.startsWith('beginners')) return Track.beginners;
-    if (lessonId.startsWith('primary')) return Track.primaryPals;
+    if (lessonId.startsWith('primary') ||
+        RegExp(r'^\d+[a-e]$').hasMatch(lessonId)) {
+      return Track.primaryPals;
+    }
     if (lessonId.startsWith('discovery')) return Track.discovery;
     if (lessonId.startsWith('daybreak')) return Track.daybreak;
-    return Track.search;
+    return null;
   }
 
   int _calculateStreak(List<Progress> progress, DateTime relativeTo) {

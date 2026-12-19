@@ -80,15 +80,15 @@ class OnboardingScreen extends HookConsumerWidget {
                       onPageChanged: (index) => currentPage.value = index,
                       children: [
                         const _OnboardingStep(
-                          title: 'Welcome to\nStudyMate',
+                          title: 'AFM SEAR\nStudyMate',
                           subtitle:
-                              'Your companion for Sunday School and daily devotion.',
+                              'Read Daybreak daily, prepare for Sunday School and explore Discovery on Wednesday evenings. Tap any Scripture link to read it here.',
                           child: SizedBox.shrink(),
                         ),
                         _OnboardingStep(
                           title: 'Personalize\nYour Profile',
                           subtitle:
-                              'Help us tailor the content for your journey.',
+                              'Choose a name and the series you want to see first.',
                           child: Column(
                             children: [
                               PremiumTextField(
@@ -108,7 +108,7 @@ class OnboardingScreen extends HookConsumerWidget {
                               ),
                               const SizedBox(height: 16),
                               _DropdownCard<Track>(
-                                label: 'Select your class',
+                                label: 'Choose your main series',
                                 value: state.track,
                                 items: Track.values
                                     .where(
@@ -169,7 +169,7 @@ class OnboardingScreen extends HookConsumerWidget {
                                 ),
                                 _ReminderSwitch(
                                   title: 'Discovery',
-                                  subtitle: 'Mid-week unlock reminder',
+                                  subtitle: 'Wednesday evening study reminder',
                                   value: state.discoveryReminder,
                                   onChanged: controller.toggleDiscovery,
                                 ),

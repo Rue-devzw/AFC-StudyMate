@@ -18,6 +18,8 @@ jobs:
         run: flutter pub get
       - name: Analyse
         run: flutter analyze
+      - name: Prepare shared lesson corpus for the Dart link audit
+        run: python3 scripts/export_browser_catalog.py
       - name: Run tests
         run: flutter test --coverage
       - name: Golden tests
@@ -36,4 +38,20 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
       - name: Build iOS (no codesign)
-        run: flutter build ios --no-codesign
+        run: |
+          flutter config --no-enable-swift-package-manager
+          flutter build ios --no-codesign
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: browser/package-lock.json
+      - run: npm ci --prefix browser
+      - run: python3 scripts/export_browser_catalog.py
+      - run: npm test --prefix browser
+      - run: npm run build --prefix browser

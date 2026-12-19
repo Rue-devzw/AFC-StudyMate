@@ -88,15 +88,24 @@ class BibleService {
 
   Future<List<Verse>> getPassage(BibleRef ref, Translation translation) async {
     final db = await _databaseFor(translation);
-    final start = ref.verseStart ?? 1;
+    final last = ref.chapterEnd ?? ref.chapter;
     final end =
-        ref.verseEnd ??
-        await _maxVerseInChapter(db, ref.book, ref.chapter, start);
+        ref.verseEnd ?? (ref.chapterEnd == null ? ref.verseStart : null);
     final result = db.select(
       'SELECT book_name_text, chapter, verse, text FROM bible_verses '
-      'WHERE book_name_text = ? AND chapter = ? AND verse BETWEEN ? AND ? '
-      'ORDER BY verse ASC',
-      <Object?>[ref.book, ref.chapter, start, end],
+      'WHERE book_name_text = ? AND chapter BETWEEN ? AND ? '
+      'AND (chapter > ? OR verse >= ?) AND (chapter < ? OR ? IS NULL OR verse <= ?) '
+      'ORDER BY chapter, verse',
+      [
+        ref.book,
+        ref.chapter,
+        last,
+        ref.chapter,
+        ref.verseStart ?? 1,
+        last,
+        end,
+        end,
+      ],
     );
     return result
         .map(
@@ -151,29 +160,6 @@ class BibleService {
 
       return sqlite3.open(file.path, mode: OpenMode.readOnly);
     });
-  }
-
-  Future<int> _maxVerseInChapter(
-    Database db,
-    String book,
-    int chapter,
-    int fallback,
-  ) async {
-    final result = db.select(
-      'SELECT MAX(verse) AS maxVerse FROM bible_verses WHERE book_name_text = ? AND chapter = ?',
-      <Object?>[book, chapter],
-    );
-    if (result.isEmpty) {
-      return fallback;
-    }
-    final value = result.first['maxVerse'];
-    if (value is int) {
-      return value;
-    }
-    if (value is num) {
-      return value.toInt();
-    }
-    return fallback;
   }
 
   String _assetPathForTranslation(Translation translation) {

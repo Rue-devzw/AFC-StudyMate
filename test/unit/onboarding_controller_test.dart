@@ -83,97 +83,122 @@ Future<void> _settleAsyncWork() async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('complete persists reminder selections and schedules each reminder independently', () async {
+  test(
+    'complete persists reminder selections and schedules each reminder independently',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final database = _FakeAppDatabase();
+      final notifications = _FakeNotificationService(permissionGranted: true);
+      final controller = OnboardingController(
+        database: database,
+        notificationService: notifications,
+      );
+
+      controller.updateName('Teacher Ruth');
+      controller.updateRole(Role.teacher);
+      controller.updateTrack(Track.search);
+      controller.updateTranslation(Translation.shona);
+      controller.toggleDaily(false);
+      controller.toggleSunday(true);
+      controller.toggleDiscovery(false);
+
+      await controller.complete();
+      await _settleAsyncWork();
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(controller.state.completed, isTrue);
+      expect(database.savedProfile?.name, 'Teacher Ruth');
+      expect(database.savedProfile?.role, Role.teacher);
+      expect(database.savedProfile?.targetTrack, Track.search);
+      expect(database.savedProfile?.translation, Translation.shona);
+      expect(
+        database.savedSettings,
+        containsPair('daily_reminder_enabled', 'false'),
+      );
+      expect(
+        database.savedSettings,
+        containsPair('sunday_reminder_enabled', 'true'),
+      );
+      expect(
+        database.savedSettings,
+        containsPair('discovery_reminder_enabled', 'false'),
+      );
+      expect(prefs.getBool('hasCompletedSetup'), isTrue);
+      expect(prefs.getBool('reminder_enabled'), isFalse);
+      expect(prefs.getBool('sunday_reminder_enabled'), isTrue);
+      expect(prefs.getBool('discovery_reminder_enabled'), isFalse);
+      expect(
+        notifications.calls,
+        equals(<String>[
+          'requestPermission',
+          'cancelDaily',
+          'scheduleSunday:8:0',
+          'cancelDiscovery',
+        ]),
+      );
+    },
+  );
+
+  test(
+    'complete skips notification permission when every reminder is disabled',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final controller = OnboardingController(
+        database: _FakeAppDatabase(),
+        notificationService: _FakeNotificationService(permissionGranted: true),
+      );
+
+      controller.toggleDaily(false);
+      controller.toggleSunday(false);
+      controller.toggleDiscovery(false);
+
+      await controller.complete();
+      await _settleAsyncWork();
+
+      final prefs = await SharedPreferences.getInstance();
+      final notifications =
+          controller.notificationService as _FakeNotificationService;
+      expect(notifications.calls, isEmpty);
+      expect(prefs.getBool('reminder_enabled'), isFalse);
+      expect(prefs.getBool('sunday_reminder_enabled'), isFalse);
+      expect(prefs.getBool('discovery_reminder_enabled'), isFalse);
+    },
+  );
+
+  test(
+    'complete stops scheduling when notification permission is denied',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final notifications = _FakeNotificationService(permissionGranted: false);
+      final controller = OnboardingController(
+        database: _FakeAppDatabase(),
+        notificationService: notifications,
+      );
+
+      controller.toggleDaily(true);
+      controller.toggleSunday(true);
+      controller.toggleDiscovery(true);
+
+      await controller.complete();
+      await _settleAsyncWork();
+
+      expect(notifications.calls, equals(<String>['requestPermission']));
+    },
+  );
+
+  test('complete signals navigation immediately and only once', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    final database = _FakeAppDatabase();
-    final notifications = _FakeNotificationService(permissionGranted: true);
+    var completionCount = 0;
     final controller = OnboardingController(
-      database: database,
-      notificationService: notifications,
+      database: _FakeAppDatabase(),
+      notificationService: _FakeNotificationService(permissionGranted: false),
+      onCompleted: () => completionCount += 1,
     );
 
-    controller.updateName('Teacher Ruth');
-    controller.updateRole(Role.teacher);
-    controller.updateTrack(Track.search);
-    controller.updateTranslation(Translation.shona);
-    controller.toggleDaily(false);
-    controller.toggleSunday(true);
-    controller.toggleDiscovery(false);
-
     await controller.complete();
-    await _settleAsyncWork();
+    await controller.complete();
 
-    final prefs = await SharedPreferences.getInstance();
     expect(controller.state.completed, isTrue);
-    expect(database.savedProfile?.name, 'Teacher Ruth');
-    expect(database.savedProfile?.role, Role.teacher);
-    expect(database.savedProfile?.targetTrack, Track.search);
-    expect(database.savedProfile?.translation, Translation.shona);
-    expect(
-      database.savedSettings,
-      containsPair('daily_reminder_enabled', 'false'),
-    );
-    expect(
-      database.savedSettings,
-      containsPair('sunday_reminder_enabled', 'true'),
-    );
-    expect(
-      database.savedSettings,
-      containsPair('discovery_reminder_enabled', 'false'),
-    );
-    expect(prefs.getBool('hasCompletedSetup'), isTrue);
-    expect(prefs.getBool('reminder_enabled'), isFalse);
-    expect(prefs.getBool('sunday_reminder_enabled'), isTrue);
-    expect(prefs.getBool('discovery_reminder_enabled'), isFalse);
-    expect(
-      notifications.calls,
-      equals(<String>[
-        'requestPermission',
-        'cancelDaily',
-        'scheduleSunday:8:0',
-        'cancelDiscovery',
-      ]),
-    );
-  });
-
-  test('complete skips notification permission when every reminder is disabled', () async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
-    final controller = OnboardingController(
-      database: _FakeAppDatabase(),
-      notificationService: _FakeNotificationService(permissionGranted: true),
-    );
-
-    controller.toggleDaily(false);
-    controller.toggleSunday(false);
-    controller.toggleDiscovery(false);
-
-    await controller.complete();
-    await _settleAsyncWork();
-
-    final prefs = await SharedPreferences.getInstance();
-    final notifications =
-        controller.notificationService as _FakeNotificationService;
-    expect(notifications.calls, isEmpty);
-    expect(prefs.getBool('reminder_enabled'), isFalse);
-    expect(prefs.getBool('sunday_reminder_enabled'), isFalse);
-    expect(prefs.getBool('discovery_reminder_enabled'), isFalse);
-  });
-
-  test('complete stops scheduling when notification permission is denied', () async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
-    final notifications = _FakeNotificationService(permissionGranted: false);
-    final controller = OnboardingController(
-      database: _FakeAppDatabase(),
-      notificationService: notifications,
-    );
-
-    controller.toggleDaily(true);
-    controller.toggleSunday(true);
-    controller.toggleDiscovery(true);
-
-    await controller.complete();
-    await _settleAsyncWork();
-
-    expect(notifications.calls, equals(<String>['requestPermission']));
+    expect(completionCount, 1);
   });
 }

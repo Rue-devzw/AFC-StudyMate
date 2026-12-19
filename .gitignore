@@ -46,3 +46,11 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Browser dependencies and generated study assets
+browser/node_modules/
+browser/dist/
+browser/*.tsbuildinfo
+browser/public/catalog/
+browser/.env.local
+.env.local

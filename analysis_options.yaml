@@ -25,6 +25,13 @@ analyzer:
     - lib/**.freezed.dart
     - lib/firebase_options.dart
     - lib/src/firebase_options.dart
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+    - windows/**
+    - macos/**
+    - linux/**
   language:
     strict-inference: true
     strict-raw-types: true

@@ -24,39 +24,43 @@ class LessonPdfDocument {
 class LessonPdfRepository {
   const LessonPdfRepository();
 
-  static const Set<int> _primaryFiveLessonUnits = {
+  // Physical PDF pages, not the printed numbers. Some editions omit the
+  // introductory pages. The browser catalog exporter reads the same table.
+  static const answerGuideStarts = <int>[
+    7,
+    7,
+    7,
+    7,
+    2,
+    7,
     1,
-    4,
+    1,
+    3,
+    1,
+    6,
+    1,
+    1,
     7,
-    10,
-    15,
-    18,
-    21,
-    24,
-    27,
-    29,
-    33,
-    36,
-  };
+    7,
+    7,
+  ];
 
-  static const List<int> _primaryTeacherPagesForFourLessons = [3, 7, 11, 15];
-  static const List<int> _primaryTeacherPagesForFiveLessons = [
-    4,
-    7,
-    11,
-    15,
-    19,
-  ];
-  static const List<int> _primaryStudentPagesForFourLessons = [4, 8, 12, 16];
-  static const List<int> _primaryStudentPagesForFiveLessons = [
-    4,
-    8,
-    12,
-    16,
-    20,
-  ];
+  LessonPdfDocument? _published(Lesson lesson, String kind) {
+    final doc = lesson.payload[kind];
+    if (doc is! Map || doc['path'] is! String) return null;
+    final path = doc['path'] as String;
+    if (!path.startsWith('/catalog/')) return null;
+    return LessonPdfDocument(
+      path: path,
+      title: kind == 'guide'
+          ? 'Teacher guide · ${lesson.title}'
+          : '${lesson.title} PDF',
+      initialPage: doc['page'] as int?,
+    );
+  }
 
   LessonPdfDocument? teacherGuideForLesson(Lesson lesson) {
+    if (lesson.payload.containsKey('guide')) return _published(lesson, 'guide');
     return switch (lesson.track) {
       Track.primaryPals => _primaryTeacherGuideForLesson(lesson),
       Track.answer => _answerTeacherGuideForLesson(lesson),
@@ -67,6 +71,9 @@ class LessonPdfRepository {
   }
 
   LessonPdfDocument? studentPdfForLesson(Lesson lesson) {
+    if (lesson.payload.containsKey('studentPdf')) {
+      return _published(lesson, 'studentPdf');
+    }
     return switch (lesson.track) {
       Track.primaryPals => _primaryStudentPdfForLesson(lesson),
       Track.answer => _answerStudentPdfForLesson(lesson),
@@ -82,18 +89,11 @@ class LessonPdfRepository {
       return null;
     }
 
-    final pages = _primaryFiveLessonUnits.contains(unit)
-        ? _primaryTeacherPagesForFiveLessons
-        : _primaryTeacherPagesForFourLessons;
-    if (lessonPosition >= pages.length) {
-      return null;
-    }
-
     return LessonPdfDocument(
       path:
           "collections/Primary Pals/Teacher's Guides/Primary Pals Teacher's Guide Unit $unit.pdf",
       title: "Teacher's Guide: ${lesson.title}",
-      initialPage: pages[lessonPosition],
+      initialPage: 3 + lessonPosition * (unit <= 12 ? 4 : 3),
     );
   }
 
@@ -104,23 +104,16 @@ class LessonPdfRepository {
       return null;
     }
 
-    final pages = _primaryFiveLessonUnits.contains(unit)
-        ? _primaryStudentPagesForFiveLessons
-        : _primaryStudentPagesForFourLessons;
-    if (lessonPosition >= pages.length) {
-      return null;
-    }
-
     return LessonPdfDocument(
       path: 'collections/Primary Pals/Primary Pals Students/PP Unit $unit.pdf',
       title: '${lesson.title} PDF',
-      initialPage: pages[lessonPosition],
+      initialPage: 1 + lessonPosition * 4,
     );
   }
 
   LessonPdfDocument? _answerTeacherGuideForLesson(Lesson lesson) {
     final lessonNumber = _lessonNumber(lesson);
-    if (lessonNumber == null) {
+    if (lessonNumber == null || lessonNumber < 1) {
       return null;
     }
 
@@ -134,13 +127,13 @@ class LessonPdfRepository {
       path:
           "collections/Answer/answer_teachers/Answer Teacher's Guide Unit $unit.pdf",
       title: "Teacher's Guide: ${lesson.title}",
-      initialPage: 7 + (lessonPosition * 4),
+      initialPage: answerGuideStarts[unit - 1] + lessonPosition * 4,
     );
   }
 
   LessonPdfDocument? _searchTeacherGuideForLesson(Lesson lesson) {
     final lessonNumber = _lessonNumber(lesson);
-    if (lessonNumber == null) {
+    if (lessonNumber == null || lessonNumber < 1) {
       return null;
     }
 
@@ -154,7 +147,7 @@ class LessonPdfRepository {
 
   LessonPdfDocument? _answerStudentPdfForLesson(Lesson lesson) {
     final lessonNumber = _lessonNumber(lesson);
-    if (lessonNumber == null) {
+    if (lessonNumber == null || lessonNumber < 1) {
       return null;
     }
 
@@ -215,24 +208,7 @@ class LessonPdfRepository {
       return null;
     }
 
-    final direct = locations[lesson.id];
-    if (direct != null) {
-      return direct;
-    }
-
-    final match = RegExp(r'^discovery_(\d+)$').firstMatch(lesson.id);
-    final index = int.tryParse(match?.group(1) ?? '');
-    if (index == null) {
-      return null;
-    }
-
-    for (var fallback = index - 1; fallback >= 0; fallback--) {
-      final candidate = locations['discovery_$fallback'];
-      if (candidate != null) {
-        return candidate;
-      }
-    }
-    return null;
+    return locations[lesson.id];
   }
 
   int? _lessonNumber(Lesson lesson) {

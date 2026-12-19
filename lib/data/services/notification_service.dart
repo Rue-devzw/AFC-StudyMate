@@ -1,16 +1,35 @@
+import 'dart:convert';
+
 import 'package:afc_studymate/app_router.dart';
+import 'package:afc_studymate/data/drift/app_database.dart';
+import 'package:afc_studymate/data/models/enums.dart';
+import 'package:afc_studymate/data/providers/app_refresh_providers.dart';
+import 'package:afc_studymate/data/repositories/lesson_repository.dart';
+import 'package:afc_studymate/data/services/profile_lock_service.dart';
+import 'package:afc_studymate/data/services/schedule_service.dart';
+import 'package:afc_studymate/data/services/system_cloud_service.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:logger/logger.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
-  return NotificationService();
+  return NotificationService(
+    database: ref.read(appDatabaseProvider),
+    onProfileChanged: () {
+      ref.read(profileUnlockedProvider.notifier).state = false;
+      ref.read(appDataRefreshTickProvider.notifier).state++;
+    },
+  );
 });
 
 class NotificationService {
-  NotificationService();
+  NotificationService({this.database, this.onProfileChanged});
+  final AppDatabase? database;
+  final void Function()? onProfileChanged;
 
   final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
@@ -55,7 +74,15 @@ class NotificationService {
           final payload = response.payload;
           if (payload != null && payload.isNotEmpty) {
             _logger.i('Notification tapped: $payload');
-            rootNavigatorKey.currentContext?.go(payload);
+            if (payload.startsWith('{')) {
+              final data = jsonDecode(payload) as Map<String, dynamic>;
+              database?.switchProfile(data['profileId'] as String).then((_) {
+                onProfileChanged?.call();
+                rootNavigatorKey.currentContext?.go(data['route'] as String);
+              });
+            } else {
+              rootNavigatorKey.currentContext?.go(payload);
+            }
           }
         },
       );
@@ -94,6 +121,10 @@ class NotificationService {
     String title = 'AFM SEAR StudyMate',
     String body = 'Time for your daily devotion and study! 📖',
   }) async {
+    if (database != null) {
+      await _schedulePublished(Track.daybreak, hour, minute);
+      return;
+    }
     await _notifications.cancel(id: _dailyReminderId);
 
     final now = tz.TZDateTime.now(tz.local);
@@ -126,6 +157,11 @@ class NotificationService {
     required int hour,
     required int minute,
   }) async {
+    if (database != null) {
+      final p = await database!.getProfile(database!.activeProfileId);
+      await _schedulePublished(p?.targetTrack ?? Track.search, hour, minute);
+      return;
+    }
     await _scheduleWeeklyReminder(
       id: _sundayReminderId,
       weekday: DateTime.sunday,
@@ -141,6 +177,10 @@ class NotificationService {
     required int hour,
     required int minute,
   }) async {
+    if (database != null) {
+      await _schedulePublished(Track.discovery, hour, minute);
+      return;
+    }
     await _scheduleWeeklyReminder(
       id: _discoveryReminderId,
       weekday: DateTime.wednesday,
@@ -189,22 +229,157 @@ class NotificationService {
   }
 
   Future<void> cancelAll() async {
+    if (database != null) {
+      await _cancelProfile();
+      return;
+    }
     await _notifications.cancelAll();
     _logger.i('All notifications cancelled');
   }
 
   Future<void> cancelDaily() async {
+    if (database != null) {
+      await _cancelProfile(track: Track.daybreak);
+      return;
+    }
     await _notifications.cancel(id: _dailyReminderId);
     _logger.i('Daily reminder cancelled');
   }
 
   Future<void> cancelWeeklySundayReminder() async {
+    if (database != null) {
+      final p = await database!.getProfile(database!.activeProfileId);
+      await _cancelProfile(track: p?.targetTrack ?? Track.search);
+      return;
+    }
     await _notifications.cancel(id: _sundayReminderId);
     _logger.i('Weekly Sunday reminder cancelled');
   }
 
   Future<void> cancelWeeklyDiscoveryReminder() async {
+    if (database != null) {
+      await _cancelProfile(track: Track.discovery);
+      return;
+    }
     await _notifications.cancel(id: _discoveryReminderId);
     _logger.i('Weekly Discovery reminder cancelled');
+  }
+
+  Future<void> rearmReminders() async {
+    if (database == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    final id = database!.activeProfileId;
+    String key(String value) =>
+        id == 'local_user' ? value : 'profile:$id:$value';
+    final profile = await database!.getProfile(id);
+    if (profile == null) return;
+    // A different main series must not leave the old Sunday's alerts behind.
+    if (prefs.getBool(key('sunday_reminder_enabled')) ?? false) {
+      await _cancelProfile(sundayExcept: profile.targetTrack);
+    }
+    for (final pair in [
+      (Track.daybreak, 'reminder'),
+      (profile.targetTrack, 'sunday_reminder'),
+      (Track.discovery, 'discovery_reminder'),
+    ]) {
+      if (prefs.getBool(key('${pair.$2}_enabled')) ?? false) {
+        await _schedulePublished(
+          pair.$1,
+          prefs.getInt(key('${pair.$2}_hour')) ?? 6,
+          prefs.getInt(key('${pair.$2}_minute')) ?? 0,
+        );
+      }
+    }
+  }
+
+  Future<void> _cancelProfile({Track? track, Track? sundayExcept}) async {
+    final id = database!.activeProfileId;
+    for (final pending in await _notifications.pendingNotificationRequests()) {
+      final payload = pending.payload;
+      if (payload == null || !payload.startsWith('{')) continue;
+      final data = jsonDecode(payload) as Map<String, dynamic>;
+      if (sundayExcept != null &&
+          [
+            Track.daybreak.name,
+            Track.discovery.name,
+            sundayExcept.name,
+          ].contains(data['track'])) {
+        continue;
+      }
+      if (data['profileId'] == id &&
+          (track == null || data['track'] == track.name)) {
+        await _notifications.cancel(id: pending.id);
+      }
+    }
+  }
+
+  Future<void> _schedulePublished(Track track, int hour, int minute) async {
+    await _cancelProfile(track: track);
+    if (database!.activeProfileId == 'local_user') {
+      await _notifications.cancel(
+        id: track == Track.daybreak
+            ? 0
+            : track == Track.discovery
+            ? 2
+            : 1,
+      );
+    }
+    final db = database!;
+    final profile = await db.getProfile(db.activeProfileId);
+    if (profile == null || !profile.effectiveFollowedTracks.contains(track)) {
+      return;
+    }
+    final rows = await PublishedCalendar(db).effectiveEntries();
+    final now = tz.TZDateTime.now(tz.local);
+    for (final row in rows) {
+      if (row['series'] != track.name) continue;
+      final date = DateTime.parse(row['study_date'] as String);
+      final offset = track == Track.daybreak
+          ? 0
+          : track == Track.discovery
+          ? 2
+          : 6;
+      final meeting = date.add(Duration(days: offset));
+      final when = tz.TZDateTime(
+        tz.local,
+        meeting.year,
+        meeting.month,
+        meeting.day,
+        hour,
+        minute,
+      );
+      if (when.isBefore(now) || when.difference(now).inDays > 30) continue;
+      final lesson = await LessonRepository(
+        database: db,
+        scheduleService: ScheduleService(),
+      ).getLessonById(row['lesson_id'] as String);
+      if (lesson == null) continue;
+      final bytes = sha256
+          .convert(
+            utf8.encode('${profile.userId}|${track.name}|${row['study_date']}'),
+          )
+          .bytes;
+      final id =
+          ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) &
+          0x7fffffff;
+      final route = track == Track.daybreak
+          ? '/daybreak/${meeting.toIso8601String()}?lessonId=${lesson.id}'
+          : track == Track.discovery
+          ? '/discovery?lessonId=${lesson.id}'
+          : '/home/sunday-school/lessons/${lesson.id}';
+      await _notifications.zonedSchedule(
+        id: id,
+        scheduledDate: when,
+        notificationDetails: _details,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        title: '${profile.name} · ${lesson.title}',
+        body: 'Your study reminder',
+        payload: jsonEncode({
+          'profileId': profile.userId,
+          'track': track.name,
+          'route': route,
+        }),
+      );
+    }
   }
 }

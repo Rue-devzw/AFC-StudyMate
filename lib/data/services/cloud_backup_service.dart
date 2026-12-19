@@ -31,13 +31,13 @@ class CloudBackupService {
 
   Future<void> backupNow() async {
     final account = await _requireAccount();
-    final snapshot = await database.exportUserData();
+    final snapshot = await database.exportActiveProfile();
     final payload = jsonEncode(snapshot);
     final api = await _driveApiFor(account);
     final existing = await _findBackupFile(api);
     final uploadMedia = drive.Media(
       Stream<List<int>>.value(utf8.encode(payload)),
-      payload.length,
+      utf8.encode(payload).length,
       contentType: 'application/json',
     );
 
@@ -78,7 +78,7 @@ class CloudBackupService {
     final bytes = <int>[];
     await media.stream.forEach(bytes.addAll);
     final decoded = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-    await database.importUserDataSnapshot(decoded);
+    await database.restoreActiveProfile(decoded);
   }
 
   Future<GoogleSignInAccount?> signIn() => authService.signInWithGoogle();

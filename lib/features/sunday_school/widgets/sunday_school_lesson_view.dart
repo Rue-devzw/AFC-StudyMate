@@ -5,7 +5,9 @@ import 'package:afc_studymate/features/sunday_school/beginners/beginners_lesson_
 import 'package:afc_studymate/features/sunday_school/discovery/discovery_lesson_view.dart';
 import 'package:afc_studymate/features/sunday_school/primary_pals/primary_pals_lesson_view.dart';
 import 'package:afc_studymate/features/sunday_school/search/search_lesson_view.dart';
+import 'package:afc_studymate/utils/scripture_reference_parser.dart';
 import 'package:afc_studymate/widgets/lesson_document_actions.dart';
+import 'package:afc_studymate/widgets/linked_verse.dart';
 import 'package:flutter/material.dart';
 
 class SundaySchoolLessonView extends StatelessWidget {
@@ -27,10 +29,42 @@ class SundaySchoolLessonView extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (lesson.track != Track.discovery &&
+            lesson.bibleReferences.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+            child: LessonPassages(lesson.bibleReferences),
+          ),
+        if (lesson.payload['memoryVerse'] case final String verse
+            when verse.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 16, 22, 8),
+            child: ScriptureText(
+              verse,
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                height: 1.6,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ),
         LessonDocumentActions(
           lesson: lesson,
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
         ),
+        if (lesson.payload['quarterReadings'] case final List<dynamic> rows)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: ExpansionTile(
+              title: const Text('Readings from this quarter'),
+              children: [
+                for (final row in rows.cast<Map<String, dynamic>>())
+                  ListTile(
+                    title: Text('Lesson ${row['lesson']}'),
+                    subtitle: ScriptureText(row['reading'] as String),
+                  ),
+              ],
+            ),
+          ),
         content,
       ],
     );

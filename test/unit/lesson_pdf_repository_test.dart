@@ -58,9 +58,25 @@ void main() {
       answerGuide?.path,
       "collections/Answer/answer_teachers/Answer Teacher's Guide Unit 7.pdf",
     );
-    expect(answerGuide?.initialPage, 7);
+    expect(answerGuide?.initialPage, 1);
     expect(searchGuide?.path, answerGuide?.path);
     expect(searchGuide?.initialPage, answerGuide?.initialPage);
+  });
+
+  test('physical page offsets account for omitted front matter', () {
+    final love = makeLesson(
+      id: 'lesson_120',
+      track: Track.search,
+      title: "God's Love",
+    );
+    expect(repository.teacherGuideForLesson(love)?.initialPage, 9);
+    final child = makeLesson(
+      id: '24e',
+      track: Track.primaryPals,
+      title: 'Lesson 24e',
+    );
+    expect(repository.teacherGuideForLesson(child)?.initialPage, 15);
+    expect(repository.studentPdfForLesson(child)?.initialPage, 17);
   });
 
   test('discovery inserted lesson resolves to mapped pdf section', () {

@@ -17,6 +17,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqlite3/sqlite3.dart' as sqlite;
 
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
   return AppDatabase();
@@ -66,7 +67,14 @@ const Map<String, String> _discoveryQuestionLessonTitles = <String, String>{
 };
 
 class AppDatabase {
-  AppDatabase();
+  AppDatabase({Future<Directory> Function()? directoryBuilder})
+    : _directoryBuilder = directoryBuilder ?? getApplicationDocumentsDirectory;
+
+  final Future<Directory> Function() _directoryBuilder;
+  Future<void> close() async {
+    await _writes;
+    _store?.dispose();
+  }
 
   final Map<String, Lesson> _lessons = <String, Lesson>{};
   final List<Progress> _progress = <Progress>[];
@@ -76,33 +84,99 @@ class AppDatabase {
   final Map<String, Student> _students = <String, Student>{};
   final Map<String, AttendanceRecord> _attendance =
       <String, AttendanceRecord>{};
-  UserProfile? _profile;
+  final Map<String, UserProfile> _profiles = {};
+  late String _activeProfileId = 'local_user';
+  String get activeProfileId => _activeProfileId;
+  sqlite.Database? _store;
+  Future<void>? _initializing;
+  late Future<void> _writes = Future<void>.value();
+  String _resolveUser(String id) => id == 'local_user' ? _activeProfileId : id;
   final Map<String, MemoryVerse> _memoryVerses = <String, MemoryVerse>{};
   Future<void>? _seedFuture;
   late SharedPreferences _prefs;
-  File? _dataFile;
+  late File? _dataFile;
 
-  Future<void> _ensureInitialized() async {
-    if (_dataFile != null) return;
-    final directory = await getApplicationDocumentsDirectory();
+  Future<void> _ensureInitialized() =>
+      _initializing ??= _initialize().catchError((Object error) {
+        _initializing = null;
+        Error.throwWithStackTrace(error, StackTrace.current);
+      });
+
+  Future<void> _initialize() async {
+    final directory = await _directoryBuilder();
     _dataFile = File('${directory.path}/user_data.json');
     _prefs = await SharedPreferences.getInstance();
-
-    if (await _dataFile!.exists()) {
-      try {
-        final content = await _dataFile!.readAsString();
-        final data = jsonDecode(content) as Map<String, dynamic>;
-        _applyUserData(data, clearExisting: true);
-      } catch (e) {
-        // Silently fail or log error
+    _store = sqlite.sqlite3.open('${directory.path}/studymate.sqlite');
+    _store!.execute(
+      'CREATE TABLE IF NOT EXISTS records (bucket TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(bucket,id))',
+    );
+    final rows = _store!.select('SELECT bucket,id,payload FROM records');
+    if (rows.isNotEmpty) {
+      final data = <String, dynamic>{};
+      for (final row in rows) {
+        final bucket = row['bucket'] as String;
+        final value = jsonDecode(row['payload'] as String);
+        if (bucket == 'meta') {
+          data[row['id'] as String] = value;
+        } else {
+          final entries =
+              (data[bucket] ??= <String, dynamic>{}) as Map<String, dynamic>;
+          entries[row['id'] as String] = value;
+        }
       }
+      data['progress'] = (data['progress'] as Map? ?? {}).values.toList();
+      _applyUserData(data, clearExisting: true);
+    } else if (await _dataFile!.exists()) {
+      // Preserve a recovery snapshot before the transactional migration.
+      final raw = await _dataFile!.readAsString();
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final recovery = File('${directory.path}/user_data.pre-system.json');
+      if (!await recovery.exists()) {
+        await recovery.writeAsString(raw, flush: true);
+      }
+      _applyUserData(data, clearExisting: true);
+      _persistSnapshot(data);
+    }
+  }
+
+  void _persistSnapshot(Map<String, dynamic> data) {
+    final db = _store!;
+    db.execute('BEGIN IMMEDIATE');
+    try {
+      db.execute('DELETE FROM records');
+      void put(String bucket, String id, Object? value) => db.execute(
+        'INSERT INTO records VALUES(?,?,?)',
+        [bucket, id, jsonEncode(value)],
+      );
+      for (final entry in data.entries) {
+        if (entry.value is Map && entry.key != 'profile') {
+          for (final value in (entry.value as Map).entries) {
+            put(entry.key, value.key.toString(), value.value);
+          }
+        } else if (entry.key == 'progress') {
+          for (final raw in entry.value as List) {
+            final p = raw as Map<String, dynamic>;
+            put('progress', '${p['userId']}|${p['lessonId']}', p);
+          }
+        } else {
+          put('meta', entry.key, entry.value);
+        }
+      }
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
     }
   }
 
   Future<void> _saveToDisk() async {
-    if (_dataFile == null) await _ensureInitialized();
-    final data = await exportUserData();
-    await _dataFile!.writeAsString(jsonEncode(data));
+    await _ensureInitialized();
+    final snapshot = await exportUserData();
+    final next = _writes.catchError((Object _) {}).then((_) {
+      _persistSnapshot(snapshot);
+    });
+    _writes = next;
+    await next;
   }
 
   Future<Map<String, dynamic>> exportUserData() async {
@@ -114,9 +188,92 @@ class AppDatabase {
       'journalEntries': _journalEntries.map((k, v) => MapEntry(k, v.toJson())),
       'students': _students.map((k, v) => MapEntry(k, v.toJson())),
       'attendance': _attendance.map((k, v) => MapEntry(k, v.toJson())),
-      'profile': _profile?.toJson(),
+      'schemaVersion': 2,
+      'settings': _settings,
+      'profiles': _profiles.map((k, v) => MapEntry(k, v.toJson())),
+      'activeProfileId': _activeProfileId,
+      'profile': _profiles[_activeProfileId]?.toJson(),
       'exportedAt': DateTime.now().toIso8601String(),
     };
+  }
+
+  Future<Map<String, dynamic>> exportActiveProfile() async {
+    await _ensureInitialized();
+    final id = _activeProfileId;
+    return {
+      'schemaVersion': 2,
+      'scope': 'profile',
+      'profile': _profiles[id]?.toJson(),
+      'progress': (await getProgressForUser(
+        id,
+      )).map((p) => p.toJson()).toList(),
+      'notes': {for (final n in await getAllNotes(id)) n.id: n.toJson()},
+      'journalEntries': {
+        for (final j in await getJournalEntries(id)) j.id: j.toJson(),
+      },
+      'memoryVerses': {
+        for (final v in await getMemoryVerses()) v.id: v.toJson(),
+      },
+      'exportedAt': DateTime.now().toIso8601String(),
+    };
+  }
+
+  Future<void> restoreActiveProfile(Map<String, dynamic> snapshot) async {
+    await _ensureInitialized();
+    final id = _activeProfileId;
+    final profile = snapshot['profile'] as Map<String, dynamic>?;
+    if (profile == null) {
+      throw StateError('Backup does not contain a study profile');
+    }
+    final originalId = profile['userId'] as String;
+    String recordId(String old) => originalId == id ? old : '$id:$old';
+    _progress.removeWhere((p) => p.userId == id);
+    _notes.removeWhere((_, n) => n.userId == id);
+    _journalEntries.removeWhere((_, j) => j.userId == id);
+    _memoryVerses.removeWhere(
+      (key, _) =>
+          key.startsWith('$id|') || (id == 'local_user' && !key.contains('|')),
+    );
+    _profiles[id] = UserProfile.fromJson({...profile, 'userId': id});
+    for (final raw in snapshot['progress'] as List? ?? []) {
+      final data = Map<String, dynamic>.from(raw as Map);
+      if (data['userId'] != originalId) continue;
+      _progress.add(Progress.fromJson({...data, 'userId': id}));
+    }
+    for (final raw in (snapshot['notes'] as Map? ?? {}).values) {
+      final data = Map<String, dynamic>.from(raw as Map);
+      if (data['userId'] != originalId) continue;
+      final note = Note.fromJson({
+        ...data,
+        'userId': id,
+        'id': recordId(data['id'] as String),
+      });
+      _notes['$id|${note.id}'] = note;
+    }
+    for (final raw in (snapshot['journalEntries'] as Map? ?? {}).values) {
+      final data = Map<String, dynamic>.from(raw as Map);
+      if (data['userId'] != originalId) continue;
+      final journal = JournalEntry.fromJson({
+        ...data,
+        'userId': id,
+        'id': recordId(data['id'] as String),
+      });
+      _journalEntries['$id|${journal.id}'] = journal;
+    }
+    for (final entry in (snapshot['memoryVerses'] as Map? ?? {}).entries) {
+      final key = entry.key as String;
+      if (key.contains('|') && !key.startsWith('$originalId|')) continue;
+      if (!key.contains('|') &&
+          snapshot['scope'] != 'profile' &&
+          originalId != 'local_user') {
+        continue;
+      }
+      final verse = MemoryVerse.fromJson(
+        Map<String, dynamic>.from(entry.value as Map),
+      );
+      _memoryVerses['$id|${verse.id}'] = verse;
+    }
+    await _saveToDisk();
   }
 
   Future<void> importUserDataSnapshot(
@@ -139,7 +296,7 @@ class AppDatabase {
       _journalEntries.clear();
       _students.clear();
       _attendance.clear();
-      _profile = null;
+      _profiles.clear();
     }
 
     final progressList = data['progress'] as List<dynamic>? ?? <dynamic>[];
@@ -188,10 +345,21 @@ class AppDatabase {
       ),
     );
 
+    _settings.addAll(Map<String, String>.from(data['settings'] as Map? ?? {}));
+    final profiles = data['profiles'] as Map<String, dynamic>? ?? {};
+    for (final entry in profiles.entries) {
+      _profiles[entry.key] = UserProfile.fromJson(
+        Map<String, dynamic>.from(entry.value as Map),
+      );
+    }
+    _activeProfileId = data['activeProfileId'] as String? ?? 'local_user';
     if (data['profile'] case final Map<String, dynamic> profileData) {
-      _profile = UserProfile.fromJson(profileData);
+      final profile = UserProfile.fromJson(profileData);
+      _profiles[profile.userId] = profile;
     }
   }
+
+  Map<String, dynamic> _readingRepairs = {};
 
   Future<void> importLessonsFromAsset(
     String assetPath,
@@ -202,9 +370,48 @@ class AppDatabase {
         ? await rootBundle.loadString(assetPath)
         : await textLoader(assetPath);
     final dynamic decoded = jsonDecode(raw);
+    final rows =
+        (decoded is List ? decoded : (decoded as Map)['primary_pals_lessons'])
+            as List;
+    if (track == Track.answer && _readingRepairs.isNotEmpty) {
+      final existing = {
+        for (final row in rows.cast<Map<String, dynamic>>())
+          row['lesson_id']: row,
+      };
+      rows.clear();
+      for (var n = 1; n <= 208; n++) {
+        final key = 'answer_$n';
+        final source = existing[key] ?? _readingRepairs[key];
+        if (source != null) rows.add(source);
+      }
+      rows.addAll(existing.values.where((r) => !rows.contains(r)));
+    }
+    for (final row in rows.cast<Map<String, dynamic>>()) {
+      final patch = _readingRepairs[row['id'] ?? row['lesson_id']];
+      if (patch == null) continue;
+      row.addAll(patch as Map<String, dynamic>);
+      // The Daybreak PDF header was embedded mid-sentence by the old importer.
+      if (row.remove('pageHeader') case final Map<String, dynamic> header) {
+        final field = header['field'] as String;
+        final value = row[field];
+        final pattern = RegExp(
+          r'\s*' + RegExp.escape(header['text'] as String) + r'\s*',
+        );
+        String relocate(String text) => text.replaceFirst(pattern, ' ').trim();
+        row[field] = value is List
+            ? value.cast<String>().map(relocate).toList()
+            : relocate(value as String);
+      }
+    }
     final lessons = _parseLessonsForTrack(decoded, track);
 
     for (final lesson in lessons) {
+      if (lesson.id == 'theme_thoughts' ||
+          ((track == Track.daybreak || track == Track.discovery) &&
+              lesson.bibleReferences.isEmpty &&
+              lesson.payload['background'] == '')) {
+        continue;
+      }
       _lessons[lesson.id] = lesson;
     }
   }
@@ -336,6 +543,7 @@ class AppDatabase {
     final payload = <String, dynamic>{
       'story': (raw['story'] as List<dynamic>? ?? <dynamic>[]).cast<String>(),
       'activities': activities,
+      'memoryVerse': (parentGuideRaw['memory_verse'] as Map?)?['text'] ?? '',
       'parentGuide': <String, dynamic>{
         'parentsCorner': parentCorner ?? '',
         'familyDevotions': devotions,
@@ -346,7 +554,10 @@ class AppDatabase {
       id: _coerceString(raw['id'] ?? raw['lesson_id'], 'primary_pals_lesson'),
       track: Track.primaryPals,
       title: _coerceString(raw['title'], 'Lesson'),
-      bibleReferences: _parseBibleReferences(raw['bibleReference']),
+      bibleReferences: _parseBibleReferences(
+        (parentGuideRaw['bible_text'] as Map?)?['reference'] ??
+            raw['bibleReference'],
+      ),
       payload: payload,
       weekIndex: (raw['weekIndex'] as int?) ?? index,
       dayIndex: raw['dayIndex'] as int?,
@@ -378,6 +589,7 @@ class AppDatabase {
     final payload = <String, dynamic>{
       'story': (raw['story'] as List<dynamic>? ?? <dynamic>[]).cast<String>(),
       'keyVerse': ?keyVerse,
+      'quarterReadings': ?raw['quarterReadings'],
       'topic': raw['topic'] ?? raw['title'] ?? '',
       'activities': activities,
     };
@@ -386,11 +598,7 @@ class AppDatabase {
       id: _coerceString(raw['id'] ?? raw['lesson_id'], 'answer_lesson_$index'),
       track: Track.answer,
       title: _coerceString(raw['title'], 'The Answer Lesson'),
-      bibleReferences: _parseBibleReferences(
-        [
-          {'verses': raw['bible_text']},
-        ],
-      ), // Temporary parse logic for direct string if needed, or structured later
+      bibleReferences: _parseBibleReferences(raw['bible_text']),
       payload: payload,
       weekIndex: (raw['weekIndex'] as int?) ?? index,
       dayIndex: raw['dayIndex'] as int?,
@@ -423,6 +631,7 @@ class AppDatabase {
     final payload = <String, dynamic>{
       'keyVerse': raw['keyVerse'] ?? '',
       'supplementalScripture': raw['supplementalScripture'],
+      'quarterReadings': ?raw['quarterReadings'],
       'exposition': exposition,
       'questions': questions,
       'resourceMaterial': raw['resourceMaterial'],
@@ -522,73 +731,18 @@ class AppDatabase {
   }
 
   List<BibleRef> _parseBibleReferences(dynamic value) {
-    if (value is! List) {
-      return <BibleRef>[];
+    if (value is List) return value.expand(_parseBibleReferences).toList();
+    if (value is Map) {
+      final verses = value['verses'] ?? value['verse'] ?? '';
+      if (value['book'] != null && value['chapter'] != null) {
+        final suffix = '$verses'.trim().isEmpty ? '' : ':$verses';
+        return ScriptureReferenceParser.parseReferenceList(
+          "${value['book']} ${value['chapter']}$suffix",
+        );
+      }
+      return _parseBibleReferences(verses);
     }
-
-    return value
-        .whereType<Map<String, dynamic>>()
-        .map((reference) {
-          final book = reference['book'] as String?;
-          final chapter = _tryParseInt(reference['chapter']);
-          if (book == null || chapter == null) {
-            final rawVerse =
-                reference['verses'] as String? ?? reference['verse'] as String?;
-            final basicParsed = _parseReferenceFromString(rawVerse);
-            if (basicParsed != null) {
-              return basicParsed;
-            }
-            final parsed = ScriptureReferenceParser.parseReferenceList(
-              rawVerse,
-            );
-            if (parsed.isNotEmpty) {
-              return parsed.first;
-            }
-          }
-          if (book == null || chapter == null) {
-            return null;
-          }
-
-          final verses =
-              reference['verses'] as String? ?? reference['verse'] as String?;
-          final range = _parseVerseRange(verses);
-
-          return BibleRef(
-            book: book,
-            chapter: chapter,
-            verseStart: range.$1,
-            verseEnd: range.$2,
-          );
-        })
-        .whereType<BibleRef>()
-        .toList();
-  }
-
-  (int?, int?) _parseVerseRange(String? value) {
-    if (value == null) {
-      return (null, null);
-    }
-
-    final matches = RegExp(
-      r'\d+',
-    ).allMatches(value).map((match) => int.parse(match.group(0)!)).toList();
-    if (matches.isEmpty) {
-      return (null, null);
-    }
-
-    final start = matches.first;
-    final end = matches.length > 1 ? matches.last : null;
-    return (start, end);
-  }
-
-  int? _tryParseInt(dynamic value) {
-    if (value is int) {
-      return value;
-    }
-    if (value is String) {
-      return int.tryParse(value);
-    }
-    return null;
+    return ScriptureReferenceParser.parseReferenceList(value?.toString());
   }
 
   String _coerceString(dynamic value, String fallback) {
@@ -607,31 +761,6 @@ class AppDatabase {
     return null;
   }
 
-  BibleRef? _parseReferenceFromString(String? value) {
-    if (value == null || value.trim().isEmpty) {
-      return null;
-    }
-    final match = RegExp(
-      r'^\s*((?:[1-3]\s+)?[A-Za-z]+(?:\s+[A-Za-z]+)*)\s+(\d+)(?::(\d+)(?:[-–](\d+))?)?',
-    ).firstMatch(value);
-    if (match == null) {
-      return null;
-    }
-    final book = match.group(1)?.trim();
-    final chapter = int.tryParse(match.group(2) ?? '');
-    final verseStart = int.tryParse(match.group(3) ?? '');
-    final verseEnd = int.tryParse(match.group(4) ?? '');
-    if (book == null || chapter == null) {
-      return null;
-    }
-    return BibleRef(
-      book: book,
-      chapter: chapter,
-      verseStart: verseStart,
-      verseEnd: verseEnd,
-    );
-  }
-
   Future<void> seedFromAssets({
     Future<String> Function(String assetPath)? textLoader,
   }) {
@@ -645,6 +774,11 @@ class AppDatabase {
     if (_lessons.isNotEmpty) {
       return;
     }
+    const repairsPath = 'assets/data/reading_repairs.json';
+    final repairs = await (textLoader == null
+        ? rootBundle.loadString(repairsPath)
+        : textLoader(repairsPath));
+    _readingRepairs = jsonDecode(repairs) as Map<String, dynamic>;
     await importLessonsFromAsset(
       'assets/data/beginners_lessons.json',
       Track.beginners,
@@ -679,29 +813,56 @@ class AppDatabase {
 
   Future<List<Lesson>> getLessonsByTrack(Track track) async {
     return _lessons.values.where((lesson) => lesson.track == track).toList()
-      ..sort((a, b) => (a.weekIndex ?? 0).compareTo(b.weekIndex ?? 0));
+      ..sort(
+        (a, b) => (a.weekIndex ?? a.dayIndex ?? 0).compareTo(
+          b.weekIndex ?? b.dayIndex ?? 0,
+        ),
+      );
   }
 
   Future<Lesson?> getLesson(String id) async => _lessons[id];
 
-  Future<void> upsertProgress(Progress progress) async {
+  Future<void> upsertProgress(
+    Progress progress, {
+    bool resolveAlias = true,
+  }) async {
+    final capturedUser = resolveAlias && _store != null
+        ? _resolveUser(progress.userId)
+        : null;
     await _ensureInitialized();
+    final resolved = progress.copyWith(
+      userId:
+          capturedUser ??
+          (resolveAlias ? _resolveUser(progress.userId) : progress.userId),
+    );
     _progress.removeWhere(
       (item) =>
-          item.lessonId == progress.lessonId && item.userId == progress.userId,
+          item.lessonId == resolved.lessonId && item.userId == resolved.userId,
     );
-    _progress.add(progress);
+    _progress.add(resolved);
     await _saveToDisk();
   }
 
-  Future<List<Progress>> getProgressForUser(String userId) async {
+  Future<List<Progress>> getProgressForUser(
+    String userId, {
+    bool resolveAlias = true,
+  }) async {
+    final capturedUser = resolveAlias && _store != null
+        ? _resolveUser(userId)
+        : null;
     await _ensureInitialized();
-    return _progress.where((item) => item.userId == userId).toList();
+    final resolvedUser =
+        capturedUser ?? (resolveAlias ? _resolveUser(userId) : userId);
+    return _progress.where((item) => item.userId == resolvedUser).toList();
   }
 
   Future<void> upsertNote(Note note) async {
     await _ensureInitialized();
-    _notes[note.id] = note;
+    final resolved = note.copyWith(userId: _resolveUser(note.userId));
+    _notes.removeWhere(
+      (_, n) => n.userId == resolved.userId && n.id == resolved.id,
+    );
+    _notes['${resolved.userId}|${resolved.id}'] = resolved;
     await _saveToDisk();
   }
 
@@ -710,7 +871,7 @@ class AppDatabase {
     return _notes.values
         .where(
           (note) =>
-              note.userId == userId &&
+              note.userId == _resolveUser(userId) &&
               note.ref.book == ref.book &&
               note.ref.chapter == ref.chapter,
         )
@@ -719,14 +880,47 @@ class AppDatabase {
 
   Future<List<Note>> getAllNotes(String userId) async {
     await _ensureInitialized();
-    final list = _notes.values.where((note) => note.userId == userId).toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final list =
+        _notes.values
+            .where((note) => note.userId == _resolveUser(userId))
+            .toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return list;
   }
 
-  Future<void> deleteNote(String noteId) async {
+  Future<void> deleteNote(String noteId, {bool fromCloud = false}) async {
     await _ensureInitialized();
-    _notes.remove(noteId);
+    if (_notes.values.any(
+      (n) => n.userId == _activeProfileId && n.id == noteId,
+    )) {
+      _notes.removeWhere(
+        (_, n) => n.userId == _activeProfileId && n.id == noteId,
+      );
+      if (!fromCloud) await _queueStudyDeletion('note', noteId);
+    }
+    await _saveToDisk();
+  }
+
+  Future<void> _queueStudyDeletion(String kind, String id) async {
+    final key = 'sync-deleted:$_activeProfileId';
+    final raw = await getSetting(key);
+    final pending = raw == null
+        ? <String, dynamic>{}
+        : jsonDecode(raw) as Map<String, dynamic>;
+    pending['$kind:$id'] = {'kind': kind, 'id': id};
+    await upsertSetting(key, jsonEncode(pending));
+  }
+
+  Future<void> applyCloudDeletion(String kind, String id) async {
+    await _ensureInitialized();
+    if (kind == 'note') await deleteNote(id, fromCloud: true);
+    if (kind == 'journal') await deleteJournalEntry(id, fromCloud: true);
+    if (kind == 'completion') {
+      _progress.removeWhere(
+        (p) => p.userId == _activeProfileId && p.lessonId == id,
+      );
+    }
+    if (kind == 'memoryVerse') _memoryVerses.remove('$_activeProfileId|$id');
     await _saveToDisk();
   }
 
@@ -743,24 +937,46 @@ class AppDatabase {
 
   Future<void> upsertMemoryVerse(MemoryVerse verse) async {
     await _ensureInitialized();
-    _memoryVerses[verse.id] = verse;
+    if (_activeProfileId == 'local_user') _memoryVerses.remove(verse.id);
+    _memoryVerses['$_activeProfileId|${verse.id}'] = verse;
     await _saveToDisk();
   }
 
   Future<List<MemoryVerse>> getMemoryVerses() async {
     await _ensureInitialized();
-    return _memoryVerses.values.toList();
+    return _memoryVerses.entries
+        .where(
+          (e) =>
+              e.key.startsWith('$_activeProfileId|') ||
+              (_activeProfileId == 'local_user' && !e.key.contains('|')),
+        )
+        .map((e) => e.value)
+        .toList();
   }
 
   Future<void> upsertJournalEntry(JournalEntry entry) async {
     await _ensureInitialized();
-    _journalEntries[entry.id] = entry;
+    final resolved = entry.copyWith(userId: _resolveUser(entry.userId));
+    _journalEntries.removeWhere(
+      (_, j) => j.userId == resolved.userId && j.id == resolved.id,
+    );
+    _journalEntries['${resolved.userId}|${resolved.id}'] = resolved;
     await _saveToDisk();
   }
 
-  Future<void> deleteJournalEntry(String entryId) async {
+  Future<void> deleteJournalEntry(
+    String entryId, {
+    bool fromCloud = false,
+  }) async {
     await _ensureInitialized();
-    _journalEntries.remove(entryId);
+    if (_journalEntries.values.any(
+      (j) => j.userId == _activeProfileId && j.id == entryId,
+    )) {
+      _journalEntries.removeWhere(
+        (_, j) => j.userId == _activeProfileId && j.id == entryId,
+      );
+      if (!fromCloud) await _queueStudyDeletion('journal', entryId);
+    }
     await _saveToDisk();
   }
 
@@ -769,7 +985,9 @@ class AppDatabase {
     Track? track,
   }) async {
     await _ensureInitialized();
-    var entries = _journalEntries.values.where((e) => e.userId == userId);
+    var entries = _journalEntries.values.where(
+      (e) => e.userId == _resolveUser(userId),
+    );
     if (track != null) {
       entries = entries.where((e) => e.sourceTrack == track);
     }
@@ -780,13 +998,25 @@ class AppDatabase {
 
   Future<void> upsertProfile(UserProfile profile) async {
     await _ensureInitialized();
-    _profile = profile;
+    _profiles[profile.userId] = profile;
     await _saveToDisk();
   }
 
   Future<UserProfile?> getProfile(String userId) async {
     await _ensureInitialized();
-    return _profile;
+    return _profiles[_resolveUser(userId)];
+  }
+
+  Future<List<UserProfile>> getProfiles() async {
+    await _ensureInitialized();
+    return _profiles.values.toList();
+  }
+
+  Future<void> switchProfile(String id) async {
+    await _ensureInitialized();
+    if (!_profiles.containsKey(id)) throw StateError('Unknown profile');
+    _activeProfileId = id;
+    await _saveToDisk();
   }
 
   Future<void> upsertStudent(Student student) async {

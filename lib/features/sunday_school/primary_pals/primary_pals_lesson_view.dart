@@ -1,9 +1,7 @@
-import 'package:afc_studymate/data/models/bible_ref.dart';
 import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/utils/scripture_reference_parser.dart';
 import 'package:afc_studymate/widgets/activity_matching.dart';
 import 'package:afc_studymate/widgets/lesson_display_options.dart';
-import 'package:afc_studymate/widgets/linked_verse.dart';
 import 'package:afc_studymate/widgets/primary_pals_generic_activity.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
@@ -41,7 +39,10 @@ class _PrimaryPalsLessonViewState extends ConsumerState<PrimaryPalsLessonView> {
         (index, activity) {
           final type = activity['type'] as String? ?? 'Activity';
           final isMatching =
-              type.toLowerCase().contains('match') && activity['data'] != null;
+              type.toLowerCase().contains('match') &&
+              activity['data'] is Map &&
+              (activity['data'] as Map).values.every((v) => v is String) &&
+              !(activity['data'] as Map).containsKey('instructions');
 
           var parsedInstructions = '';
           final rawInstructions = activity['instructions'];
@@ -51,6 +52,23 @@ class _PrimaryPalsLessonViewState extends ConsumerState<PrimaryPalsLessonView> {
             parsedInstructions = rawInstructions.join('\n\n');
           }
 
+          String details(dynamic value) {
+            if (value is List) return value.map(details).join('\n');
+            if (value is Map) return value.values.map(details).join('\n');
+            return value is String ? value : '';
+          }
+
+          final extra = Map.of(activity['data'] as Map? ?? {})
+            ..removeWhere(
+              (k, v) => const [
+                'title',
+                'instructions',
+                'type',
+                'image_description',
+                'solution',
+              ].contains(k),
+            );
+          if (extra.isNotEmpty) parsedInstructions += '\n\n${details(extra)}';
           return KeyedSubtree(
             key: ValueKey('activity_$index'),
             child: isMatching
@@ -96,7 +114,9 @@ class _PrimaryPalsLessonViewState extends ConsumerState<PrimaryPalsLessonView> {
     final currentLabel = labels[currentIndex];
 
     Color backgroundColor;
-    if (currentIndex == 0) {
+    if (Theme.of(context).brightness == Brightness.dark) {
+      backgroundColor = Theme.of(context).colorScheme.surface;
+    } else if (currentIndex == 0) {
       backgroundColor = const Color(0xFFFFF9E6);
     } else if (currentIndex == total - 1) {
       backgroundColor = const Color(0xFFFFF0E6);
@@ -116,14 +136,16 @@ class _PrimaryPalsLessonViewState extends ConsumerState<PrimaryPalsLessonView> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    currentLabel,
-                    style: lessonReadingTextStyle(
-                      context,
-                      baseStyle: GoogleFonts.nunito(
-                        textStyle: Theme.of(context).textTheme.headlineMedium,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.black87,
+                  Expanded(
+                    child: ScriptureText(
+                      currentLabel,
+                      style: lessonReadingTextStyle(
+                        context,
+                        baseStyle: GoogleFonts.nunito(
+                          textStyle: Theme.of(context).textTheme.headlineMedium,
+                          fontWeight: FontWeight.w800,
+                          color: Theme.of(context).colorScheme.onSurface,
+                        ),
                       ),
                     ),
                   ),
@@ -140,8 +162,10 @@ class _PrimaryPalsLessonViewState extends ConsumerState<PrimaryPalsLessonView> {
           ),
           Padding(
             padding: const EdgeInsets.all(24),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 12,
+              runSpacing: 8,
               children: <Widget>[
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
@@ -218,7 +242,7 @@ class _StorySection extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
       child: Card(
         elevation: 0,
-        color: Colors.white,
+        color: Theme.of(context).colorScheme.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(32),
         ),
@@ -247,7 +271,7 @@ class _StorySection extends StatelessWidget {
                         baseStyle: GoogleFonts.nunito(
                           fontSize: 20,
                           height: 1.6,
-                          color: Colors.black87,
+                          color: Theme.of(context).colorScheme.onSurface,
                         ),
                       ),
                     ),
@@ -262,7 +286,7 @@ class _StorySection extends StatelessWidget {
                     context,
                     baseStyle: GoogleFonts.nunito(
                       fontSize: 18,
-                      color: Colors.black54,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ),
@@ -295,7 +319,7 @@ class _ParentsCorner extends StatelessWidget {
         children: <Widget>[
           Card(
             elevation: 0,
-            color: Colors.white,
+            color: Theme.of(context).colorScheme.surface,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(32),
             ),
@@ -320,7 +344,7 @@ class _ParentsCorner extends StatelessWidget {
                             baseStyle: GoogleFonts.nunito(
                               fontSize: 24,
                               fontWeight: FontWeight.bold,
-                              color: Colors.black87,
+                              color: Theme.of(context).colorScheme.onSurface,
                             ),
                           ),
                         ),
@@ -339,7 +363,7 @@ class _ParentsCorner extends StatelessWidget {
                           baseStyle: GoogleFonts.nunito(
                             fontSize: 18,
                             height: 1.5,
-                            color: Colors.black87,
+                            color: Theme.of(context).colorScheme.onSurface,
                           ),
                         ),
                       ),
@@ -372,27 +396,11 @@ class _ParentsCorner extends StatelessWidget {
           const SizedBox(height: 16),
           ...devotions.map(
             (devotion) {
-              final readingJson = devotion['reading'] as Map<String, dynamic>?;
-              final reading = readingJson != null
-                  ? (() {
-                      try {
-                        return BibleRef(
-                          book: readingJson['book'] as String,
-                          chapter: readingJson['chapter'] as int,
-                          verseStart: readingJson['verseStart'] as int?,
-                          verseEnd: readingJson['verseEnd'] as int?,
-                        );
-                      } catch (_) {
-                        return null;
-                      }
-                    })()
-                  : null;
-
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Card(
                   elevation: 0,
-                  color: Colors.white,
+                  color: Theme.of(context).colorScheme.surface,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(24),
                   ),
@@ -427,26 +435,14 @@ class _ParentsCorner extends StatelessWidget {
                                       context,
                                       baseStyle: GoogleFonts.nunito(
                                         fontSize: 16,
-                                        color: Colors.black87,
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.onSurface,
                                       ),
                                     ),
                                   ),
                             ),
                           ),
-                          if (reading != null) ...[
-                            const SizedBox(height: 8),
-                            LinkedVerse(
-                              reference: reading,
-                              style: lessonReadingTextStyle(
-                                context,
-                                baseStyle: GoogleFonts.nunito(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: Theme.of(context).colorScheme.primary,
-                                ),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                     ),

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+
 import 'package:afc_studymate/data/drift/app_database.dart';
 import 'package:afc_studymate/data/models/bible_book.dart';
 import 'package:afc_studymate/data/models/bible_ref.dart';
@@ -7,32 +9,25 @@ import 'package:afc_studymate/data/models/note.dart';
 import 'package:afc_studymate/data/models/verse.dart';
 import 'package:afc_studymate/data/providers/user_providers.dart';
 import 'package:afc_studymate/data/services/bible_service.dart';
-import 'package:afc_studymate/widgets/design_system_widgets.dart';
+import 'package:afc_studymate/data/services/system_cloud_service.dart';
+import 'package:afc_studymate/utils/scripture_books.dart';
+import 'package:afc_studymate/utils/scripture_reference_parser.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
-const _bibleTextPrimary = Color(0xFFEFF3FF);
-const _bibleTextSecondary = Color(0xFFB7C4D8);
-const _bibleChrome = Color(0xCC111821);
-const _bibleChromeBorder = Color(0x55BFD4F6);
-const _bibleSurface = Color(0xCC18212C);
-const _bibleSurfaceStrong = Color(0xE61A2430);
-const _bibleAccent = Color(0xFF9FD7FF);
-const _bibleAccentSoft = Color(0x33249BFF);
-const _bibleHighlightSurface = Color(0x22F6C454);
-const _bibleNoteSurface = Color(0x14FFFFFF);
-
-class BibleScreen extends HookConsumerWidget {
+class BibleScreen extends ConsumerWidget {
   const BibleScreen({
     super.key,
     this.initialBook,
     this.initialChapter,
     this.highlightVerse,
+    this.highlightEnd,
+    this.highlightChapterEnd,
     this.initialTranslation,
   });
 
@@ -41,973 +36,921 @@ class BibleScreen extends HookConsumerWidget {
   final String? initialBook;
   final int? initialChapter;
   final int? highlightVerse;
+  final int? highlightEnd;
+  final int? highlightChapterEnd;
   final Translation? initialTranslation;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final palette = PremiumSurfaceScope.of(context);
-    final bibleService = ref.read(bibleServiceProvider);
-    final profileAsync = ref.watch(userProfileProvider);
-
-    final translation = useState(Translation.kjv);
-    final hasAppliedInitialTranslation = useRef<bool>(false);
-    final selectedBookNumber = useState<int?>(null);
-    final selectedChapter = useState(initialChapter ?? 1);
-    final fontScale = useState<double>(1);
-    final readingFontStyle = useState(ReadingFontStyle.serif);
-    final hasAppliedInitialSelection = useRef<bool>(false);
-    final notesRefreshTick = useState(0);
-    final activeHighlightedVerse = useState<int?>(highlightVerse);
-    final pendingVerseJump = useState<int?>(null);
-    final passageHistory = useState<List<_PassageLocation>>(
-      <_PassageLocation>[],
+    final profile = ref.watch(userProfileProvider);
+    return profile.when(
+      loading: () =>
+          const Scaffold(body: Center(child: CircularProgressIndicator())),
+      error: (_, _) => Scaffold(
+        body: Center(
+          child: TextButton(
+            onPressed: () => ref.invalidate(userProfileProvider),
+            child: const Text('Reload profile'),
+          ),
+        ),
+      ),
+      data: (p) => _Reader(
+        key: ValueKey(p.userId),
+        user: p.userId,
+        link: this,
+        preferred: p.translation,
+      ),
     );
-    final passageHistoryIndex = useState<int>(-1);
-    final isApplyingHistory = useRef<bool>(false);
-    final verseItemKeys = useMemoized(
-      () => <int, GlobalKey>{},
-      <Object?>[selectedBookNumber.value, selectedChapter.value],
-    );
+  }
+}
 
-    useEffect(() {
-      if (hasAppliedInitialTranslation.value) {
-        return null;
-      }
-      final preferred =
-          initialTranslation ?? profileAsync.valueOrNull?.translation;
-      if (preferred != null) {
-        translation.value = preferred;
-        hasAppliedInitialTranslation.value = true;
-      }
-      return null;
-    }, [initialTranslation, profileAsync.valueOrNull?.translation]);
-
-    final booksFuture = useMemoized(
-      () => bibleService.getBooks(translation.value),
-      <Object?>[translation.value],
-    );
-    final booksSnapshot = useFuture(booksFuture);
-
-    final normalizedInitialBook = initialBook?.toLowerCase();
-    final initialChapterNumber = initialChapter;
-    useEffect(
-      () {
-        final books = booksSnapshot.data;
-        if (books == null || books.isEmpty) {
-          selectedBookNumber.value = null;
-          return null;
-        }
-
-        if (!hasAppliedInitialSelection.value) {
-          if (normalizedInitialBook != null) {
-            final match = books.firstWhereOrNull(
-              (book) => book.name.toLowerCase() == normalizedInitialBook,
-            );
-            if (match != null) {
-              selectedBookNumber.value = match.number;
-              selectedChapter.value =
-                  initialChapterNumber ?? selectedChapter.value;
-              hasAppliedInitialSelection.value = true;
-              return null;
-            }
-          }
-
-          final current = selectedBookNumber.value;
-          if (current == null ||
-              books.firstWhereOrNull((book) => book.number == current) ==
-                  null) {
-            selectedBookNumber.value = books.first.number;
-          }
-          hasAppliedInitialSelection.value = true;
-        } else {
-          final current = selectedBookNumber.value;
-          if (current == null ||
-              books.firstWhereOrNull((book) => book.number == current) ==
-                  null) {
-            selectedBookNumber.value = books.first.number;
-            selectedChapter.value = 1;
-          }
-        }
-        return null;
-      },
-      <Object?>[
-        booksSnapshot.data,
-        normalizedInitialBook,
-        initialChapterNumber,
-      ],
+final AutoDisposeStateProviderFamily<bool, String> readerFocusProvider =
+    StateProvider.autoDispose.family<bool, String>(
+      (ref, id) => false,
     );
 
-    final selectedBook = booksSnapshot.data?.firstWhereOrNull(
-      (book) => book.number == selectedBookNumber.value,
-    );
+class _Reader extends ConsumerStatefulWidget {
+  const _Reader({
+    required super.key,
+    required this.user,
+    required this.link,
+    required this.preferred,
+  });
+  final String user;
+  final BibleScreen link;
+  final Translation preferred;
+  @override
+  ConsumerState<_Reader> createState() => _ReaderState();
+}
 
-    useEffect(() {
-      final book = selectedBook;
-      if (book == null) {
-        return null;
-      }
-      if (isApplyingHistory.value) {
-        isApplyingHistory.value = false;
-        return null;
-      }
+int _count(String name) => scriptureBooks[name]?['limits']?.length ?? 1;
+typedef _Place = ({BibleRef page, BibleRef? selection, int verse});
 
-      final currentLocation = _PassageLocation(
-        bookNumber: book.number,
-        chapter: selectedChapter.value,
-      );
-      final history = passageHistory.value;
-      if (history.isNotEmpty &&
-          history[passageHistoryIndex.value] == currentLocation) {
-        return null;
-      }
+class _ReaderState extends ConsumerState<_Reader> {
+  final _scroll = ScrollController();
+  final GlobalKey _viewport = GlobalKey();
+  final _past = <_Place>[];
+  final _future = <_Place>[];
+  final _verseKeys = <int, GlobalKey>{};
+  List<BibleBook> _books = [];
+  List<Verse> _verses = [];
+  List<Note> _notes = [];
+  BibleRef? _page;
+  BibleRef? _selection;
+  late Translation _version;
+  SharedPreferences? _prefs;
+  bool _loading = true;
+  bool _failed = false;
+  bool _serif = true;
+  double _size = 19;
+  double _height = 1.55;
+  int _ticket = 0;
+  int _position = 1;
+  String get _key => 'bible:${widget.user}';
+  BibleService get _service => ref.read(bibleServiceProvider);
+  ColorScheme get _colors => Theme.of(context).colorScheme;
 
-      final trimmed = history.take(passageHistoryIndex.value + 1).toList();
-      trimmed.add(currentLocation);
-      passageHistory.value = trimmed;
-      passageHistoryIndex.value = trimmed.length - 1;
-      return null;
-    }, <Object?>[selectedBook?.number, selectedChapter.value]);
+  @override
+  void initState() {
+    super.initState();
+    _version = widget.link.initialTranslation ?? widget.preferred;
+    _init();
+  }
 
-    final chapterCountFuture = useMemoized(
-      () {
-        final book = selectedBook;
-        if (book == null) {
-          return Future<int>.value(0);
-        }
-        return bibleService.getChapterCount(book.name, translation.value);
-      },
-      <Object?>[selectedBook?.number, translation.value],
-    );
-    final chapterCountSnapshot = useFuture(chapterCountFuture);
+  @override
+  void didUpdateWidget(_Reader old) {
+    super.didUpdateWidget(old);
+    if (old.preferred != widget.preferred &&
+        widget.link.initialTranslation == null) {
+      _version = widget.preferred;
+      _init();
+    }
+  }
 
-    useEffect(() {
-      final count = chapterCountSnapshot.data;
-      if (count == null || count == 0) {
-        return null;
-      }
-      if (selectedChapter.value > count) {
-        selectedChapter.value = 1;
-      }
-      return null;
-    }, <Object?>[chapterCountSnapshot.data]);
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
-    final passageFuture = useMemoized(
-      () {
-        final book = selectedBook;
-        if (book == null) {
-          return Future<List<Verse>>.value(<Verse>[]);
-        }
-        return bibleService.getChapter(
-          book.name,
-          selectedChapter.value,
-          translation.value,
+  Future<void> _init() async {
+    final ticket = ++_ticket;
+    setState(() {
+      _failed = false;
+      _loading = true;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted || ticket != _ticket) return;
+      _prefs = prefs;
+      _size = (prefs.getDouble('$_key:size') ?? 19.0).clamp(15.0, 32.0);
+      _height = (prefs.getDouble('$_key:height') ?? 1.55).clamp(1.3, 2.0);
+      _serif = prefs.getBool('$_key:serif') ?? true;
+      final books = await _service.getBooks(_version);
+      if (!mounted || ticket != _ticket) return;
+      _books = books;
+      final link = widget.link;
+      BibleRef? target;
+      if (link.initialBook != null) {
+        target = BibleRef(
+          book: link.initialBook!,
+          chapter: link.initialChapter ?? 1,
+          verseStart: link.highlightVerse,
+          verseEnd: link.highlightEnd,
+          chapterEnd: link.highlightChapterEnd,
         );
-      },
-      <Object?>[selectedBook?.number, selectedChapter.value, translation.value],
-    );
-    final passageSnapshot = useFuture(passageFuture);
-
-    final verses = passageSnapshot.data ?? <Verse>[];
-    final notesFuture = useMemoized(
-      () {
-        final book = selectedBook;
-        if (book == null) {
-          return Future<List<Note>>.value(<Note>[]);
-        }
-        return ref
-            .read(appDatabaseProvider)
-            .getNotes(
-              'local_user',
-              BibleRef(book: book.name, chapter: selectedChapter.value),
+      } else {
+        final raw = prefs.getString('$_key:place');
+        if (raw != null) {
+          try {
+            final saved = BibleRef.fromJson(
+              jsonDecode(raw) as Map<String, dynamic>,
             );
-      },
-      <Object?>[
-        selectedBook?.number,
-        selectedChapter.value,
-        notesRefreshTick.value,
-      ],
-    );
-    final notesSnapshot = useFuture(notesFuture);
-    final allNotesFuture = useMemoized(
-      () => ref.read(appDatabaseProvider).getAllNotes('local_user'),
-      <Object?>[notesRefreshTick.value],
-    );
-    final allNotesSnapshot = useFuture(allNotesFuture);
-    final notesByVerse = <int, List<Note>>{};
-    for (final note in notesSnapshot.data ?? <Note>[]) {
-      final verseNo = note.ref.verseStart;
-      if (verseNo != null) {
-        notesByVerse.putIfAbsent(verseNo, () => <Note>[]).add(note);
+            if (books.any((b) => b.name == saved.book) &&
+                saved.chapter >= 1 &&
+                saved.chapter <= _count(saved.book)) {
+              target = saved;
+            }
+          } catch (_) {
+            await prefs.remove('$_key:place');
+          }
+        }
+      }
+      if (!mounted || ticket != _ticket) return;
+      unawaited(_loadNotes());
+      await _open(
+        target ?? BibleRef(book: books.first.name, chapter: 1),
+        remember: false,
+        mark: link.initialBook != null,
+      );
+    } catch (_) {
+      if (mounted && ticket == _ticket) {
+        setState(() {
+          _failed = true;
+          _loading = false;
+        });
       }
     }
-    final chapterNotes = notesSnapshot.data ?? <Note>[];
-    final chapterBookmarks = chapterNotes.where(_isBookmark).length;
-    final chapterPersonalNotes = chapterNotes.where(_isPersonalNote).length;
-    final isLoading =
-        booksSnapshot.connectionState != ConnectionState.done ||
-        chapterCountSnapshot.connectionState != ConnectionState.done ||
-        passageSnapshot.connectionState != ConnectionState.done;
+  }
 
-    final title = selectedBook != null
-        ? '${selectedBook.name} ${selectedChapter.value}'
-        : 'Bible';
+  Future<void> _loadNotes() async {
+    try {
+      final notes = await ref
+          .read(appDatabaseProvider)
+          .getAllNotes(widget.user);
+      if (mounted) setState(() => _notes = notes);
+    } catch (_) {
+      _message('Could not load saved verses.');
+    }
+  }
 
-    Future<void> openScrollWheelNavigation() async {
-      final books = booksSnapshot.data;
-      if (books == null || books.isEmpty) {
-        return;
+  void _message(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  _Place get _here => (page: _page!, selection: _selection, verse: _position);
+
+  Future<void> _open(
+    BibleRef target, {
+    bool remember = true,
+    bool mark = true,
+    BibleRef? range,
+    Translation? version,
+  }) async {
+    final ticket = ++_ticket;
+    final previous = _page == null ? null : _here;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final service = _service;
+      final books = version == null ? _books : await service.getBooks(version);
+      final book = books.firstWhere(
+        (b) => b.name.toLowerCase() == target.book.toLowerCase(),
+      );
+      final rows = await service.getChapter(
+        book.name,
+        target.chapter,
+        version ?? _version,
+      );
+      if (rows.isEmpty) throw StateError('Empty chapter');
+      if (!mounted || ticket != _ticket) return;
+      final focus = target.verseStart ?? 1;
+      setState(() {
+        if (remember && previous != null) {
+          _past.add(previous);
+          if (_past.length > 60) _past.removeAt(0);
+          _future.clear();
+        }
+        _version = version ?? _version;
+        _books = books;
+        _page = BibleRef(book: book.name, chapter: target.chapter);
+        _selection =
+            range ??
+            (mark && (target.verseStart != null || target.chapterEnd != null)
+                ? target.copyWith(book: book.name)
+                : null);
+        _verses = rows;
+        _verseKeys.clear();
+        _loading = false;
+      });
+      _jump(focus);
+    } catch (_) {
+      if (!mounted || ticket != _ticket) return;
+      setState(() {
+        _loading = false;
+        _failed = _page == null;
+      });
+      if (!_failed) {
+        _message('This chapter is unavailable in the selected Bible.');
       }
-      final result = await showModalBottomSheet<_WheelNavigationResult>(
-        context: context,
-        useRootNavigator: true,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (context) => _ScrollWheelNavigationSheet(
-          books: books,
-          initialBookNumber: selectedBookNumber.value,
-          initialChapter: selectedChapter.value,
-          initialVerse: activeHighlightedVerse.value,
-          translation: translation.value,
-          bibleService: bibleService,
+    }
+  }
+
+  bool _visible(int number) {
+    final box = _viewport.currentContext?.findRenderObject() as RenderBox?;
+    final verse =
+        _verseKeys[number]?.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || verse == null) return false;
+    final y = verse.localToGlobal(Offset.zero, ancestor: box).dy;
+    return y < box.size.height && y + verse.size.height > 0;
+  }
+
+  void _jump(int number) {
+    final ticket = _ticket;
+    _position = number;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ticket != _ticket || !_scroll.hasClients) return;
+      final anchor = _verseKeys[number]?.currentContext;
+      if (anchor != null && number > 1) {
+        Scrollable.ensureVisible(
+          anchor,
+          alignment: _selection?.verseStart == number ? 0.12 : 0,
+        );
+      } else {
+        _scroll.jumpTo(0);
+      }
+      _savePosition();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _savePosition() {
+    if (_page == null || widget.link.initialBook != null) return;
+    _prefs?.setString(
+      '$_key:place',
+      jsonEncode(_page!.copyWith(verseStart: _position).toJson()),
+    );
+  }
+
+  bool _track(ScrollEndNotification event) {
+    final box = _viewport.currentContext?.findRenderObject() as RenderBox?;
+    if (box != null && !_loading && event.depth == 0) {
+      for (final entry in _verseKeys.entries) {
+        final verse =
+            entry.value.currentContext?.findRenderObject() as RenderBox?;
+        if (verse != null &&
+            verse
+                    .localToGlobal(Offset(0, verse.size.height), ancestor: box)
+                    .dy >
+                12) {
+          _position = entry.key;
+          _savePosition();
+          break;
+        }
+      }
+    }
+    return false;
+  }
+
+  BibleRef? _neighbor(int step) {
+    final page = _page!;
+    final ch = page.chapter + step;
+    if (ch >= 1 && ch <= _count(page.book)) {
+      return BibleRef(book: page.book, chapter: ch);
+    }
+    final i = _books.indexWhere((b) => b.name == page.book) + step;
+    if (i < 0 || i >= _books.length) return null;
+    final name = _books[i].name;
+    return BibleRef(book: name, chapter: step > 0 ? 1 : _count(name));
+  }
+
+  void _turn(int step) {
+    if (_loading) return;
+    final next = _neighbor(step);
+    if (next == null) return;
+    final r = _selection;
+    _open(
+      next,
+      range:
+          r != null &&
+              r.book == next.book &&
+              next.chapter >= r.chapter &&
+              next.chapter <= (r.chapterEnd ?? r.chapter)
+          ? r
+          : null,
+    );
+  }
+
+  void _history(bool back) {
+    final from = back ? _past : _future;
+    if (from.isEmpty) return;
+    (back ? _future : _past).add(_here);
+    final target = from.removeLast();
+    _open(
+      target.page.copyWith(verseStart: target.verse),
+      mark: false,
+      remember: false,
+      range: target.selection,
+    );
+  }
+
+  Future<T?> _sheet<T>(WidgetBuilder builder) => showModalBottomSheet<T>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    showDragHandle: true,
+    constraints: const BoxConstraints(maxWidth: 620),
+    builder: (context) => SafeArea(top: false, child: builder(context)),
+  );
+
+  Future<void> _choose({bool verse = false}) async {
+    final result = await _sheet<BibleRef>(
+      (c) =>
+          _Picker(books: _books, page: _page!, verses: verse ? _verses : null),
+    );
+    if (mounted && result != null) await _open(result);
+  }
+
+  Future<void> _translate() async {
+    final t = await _sheet<Translation>(
+      (c) => SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final v in Translation.values)
+              ListTile(
+                title: Text(_translationLabel(v)),
+                selected: v == _version,
+                trailing: v == _version ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(c, v),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && t != null && t != _version) {
+      await _open(
+        _page!.copyWith(verseStart: _position),
+        version: t,
+        remember: false,
+        mark: false,
+        range: _selection,
+      );
+    }
+  }
+
+  Future<void> _search() async {
+    final result = await showSearch<BibleRef?>(
+      context: context,
+      delegate: _BibleSearchDelegate(
+        bibleService: _service,
+        translation: _version,
+      ),
+    );
+    if (mounted && result != null) await _open(result);
+  }
+
+  Future<void> _display() async {
+    final selected = _selection?.verseStart;
+    final anchor =
+        selected != null &&
+            _selection?.chapter == _page?.chapter &&
+            _visible(selected)
+        ? selected
+        : _position;
+    await _sheet<void>(
+      (context) => StatefulBuilder(
+        builder: (context, update) {
+          void apply(VoidCallback change) {
+            setState(change);
+            update(() {});
+            _jump(anchor);
+          }
+
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Reading appearance',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => apply(() {
+                        _size = 19;
+                        _height = 1.55;
+                        _serif = true;
+                      }),
+                      child: const Text('Reset'),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  child: Text(
+                    _verses.firstWhereOrNull((v) => v.verse == anchor)?.text ??
+                        _verses.first.text,
+                    style: _style,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('Serif')),
+                    ButtonSegment(value: false, label: Text('Sans serif')),
+                  ],
+                  showSelectedIcon: false,
+                  selected: {_serif},
+                  onSelectionChanged: (v) => apply(() => _serif = v.first),
+                ),
+                const SizedBox(height: 18),
+                Text('Text size · ${_size.round()}'),
+                Slider(
+                  value: _size,
+                  min: 15,
+                  max: 32,
+                  divisions: 17,
+                  onChanged: (v) => apply(() => _size = v),
+                ),
+                Text('Line spacing · ${_height.toStringAsFixed(2)}'),
+                Slider(
+                  value: _height,
+                  min: 1.3,
+                  max: 2,
+                  divisions: 14,
+                  onChanged: (v) => apply(() => _height = v),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Done'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    _prefs?.setDouble('$_key:size', _size);
+    _prefs?.setDouble('$_key:height', _height);
+    _prefs?.setBool('$_key:serif', _serif);
+  }
+
+  TextStyle get _style => TextStyle(
+    color: _colors.onSurface,
+    fontFamily: _serif ? 'serif' : null,
+    fontFamilyFallback: _serif ? const ['Georgia', 'Times New Roman'] : null,
+    fontSize: _size,
+    height: _height,
+    letterSpacing: 0.05,
+  );
+
+  Future<void> _saved() async {
+    await _loadNotes();
+    if (!mounted) return;
+    final result = await _sheet<BibleRef>((context) => _Saved(notes: _notes));
+    if (result != null && mounted) await _open(result);
+  }
+
+  Future<void> _verseMenu(Verse verse, List<Note> notes) async {
+    try {
+      if (await _showVerseActionSheet(
+            context,
+            ref,
+            verse: verse,
+            existingNotes: notes,
+            translation: _version,
+          ) &&
+          mounted) {
+        await _loadNotes();
+      }
+    } catch (_) {
+      _message('Could not complete the verse action. Please try again.');
+    }
+  }
+
+  Future<void> _wheel() async {
+    final result = await _sheet<_WheelNavigationResult>(
+      (context) => _ScrollWheelNavigationSheet(
+        books: _books,
+        initialBookNumber: _books
+            .firstWhere((b) => b.name == _page!.book)
+            .number,
+        initialChapter: _page!.chapter,
+        initialVerse: _position,
+      ),
+    );
+    if (result != null && mounted) {
+      await _open(
+        BibleRef(
+          book: result.book.name,
+          chapter: result.chapter,
+          verseStart: result.verse,
         ),
       );
-      if (result == null) {
-        return;
-      }
-      selectedBookNumber.value = result.book.number;
-      selectedChapter.value = result.chapter;
-      if (result.verse != null) {
-        activeHighlightedVerse.value = result.verse;
-        pendingVerseJump.value = result.verse;
-      } else {
-        activeHighlightedVerse.value = null;
-        pendingVerseJump.value = null;
-      }
     }
-
-    void moveHistory(int nextIndex) {
-      final history = passageHistory.value;
-      if (nextIndex < 0 || nextIndex >= history.length) {
-        return;
-      }
-      final location = history[nextIndex];
-      isApplyingHistory.value = true;
-      passageHistoryIndex.value = nextIndex;
-      selectedBookNumber.value = location.bookNumber;
-      selectedChapter.value = location.chapter;
-      activeHighlightedVerse.value = null;
-      pendingVerseJump.value = null;
-    }
-
-    return PremiumScaffold(
-      backgroundAsset: 'assets/images/bg_bible.png',
-      backgroundSlot: PremiumBackgroundSlots.bible,
-      appBar: AppBar(
-        titleSpacing: 6,
-        title: Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: palette.backdropPrimaryText,
-            fontWeight: FontWeight.w800,
-            fontSize: 16,
-            letterSpacing: 0,
-          ),
-        ),
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        actions: <Widget>[
-          _BibleActionIcon(
-            icon: Icons.arrow_back_ios_new,
-            tooltip: 'Previous passage',
-            onPressed: passageHistoryIndex.value > 0
-                ? () => moveHistory(passageHistoryIndex.value - 1)
-                : null,
-          ),
-          _BibleActionIcon(
-            icon: Icons.arrow_forward_ios,
-            tooltip: 'Next passage',
-            onPressed:
-                passageHistoryIndex.value >= 0 &&
-                    passageHistoryIndex.value < passageHistory.value.length - 1
-                ? () => moveHistory(passageHistoryIndex.value + 1)
-                : null,
-          ),
-          _BibleActionIcon(
-            icon: Icons.search,
-            tooltip: 'Search Bible',
-            onPressed: () async {
-              final result = await showSearch<BibleRef?>(
-                context: context,
-                delegate: _BibleSearchDelegate(
-                  bibleService: bibleService,
-                  translation: translation.value,
-                ),
-              );
-              if (result == null) {
-                return;
-              }
-
-              final books = booksSnapshot.data;
-              final match = books?.firstWhereOrNull(
-                (book) => book.name.toLowerCase() == result.book.toLowerCase(),
-              );
-
-              if (match == null) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Unable to open ${result.book} in this translation.',
-                    ),
-                  ),
-                );
-                return;
-              }
-
-              selectedBookNumber.value = match.number;
-              selectedChapter.value = result.chapter;
-            },
-          ),
-
-          _BibleActionIcon(
-            icon: Icons.collections_bookmark,
-            tooltip: 'Study library',
-            onPressed: () {
-              showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                useSafeArea: true,
-                builder: (context) => _StudyLibrarySheet(
-                  notes: allNotesSnapshot.data ?? <Note>[],
-                  onOpen: (note) {
-                    final books = booksSnapshot.data ?? <BibleBook>[];
-                    final match = books.firstWhereOrNull(
-                      (book) =>
-                          book.name.toLowerCase() ==
-                          note.ref.book.toLowerCase(),
-                    );
-                    if (match == null) {
-                      return;
-                    }
-                    selectedBookNumber.value = match.number;
-                    selectedChapter.value = note.ref.chapter;
-                    if (note.ref.verseStart != null) {
-                      activeHighlightedVerse.value = note.ref.verseStart;
-                      pendingVerseJump.value = note.ref.verseStart;
-                    }
-                    Navigator.of(context).pop();
-                  },
-                  onDelete: (note) async {
-                    await ref.read(appDatabaseProvider).deleteNote(note.id);
-                    notesRefreshTick.value++;
-                  },
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-      body: Column(
-        children: <Widget>[
-          if (isLoading) const LinearProgressIndicator(minHeight: 2),
-          _QuickNavigationBar(
-            bookName: selectedBook?.name,
-            chapter: selectedChapter.value,
-            translationLabel: _translationLabel(translation.value),
-            verseCount: verses.length,
-            canGoPrevious: selectedChapter.value > 1,
-            canGoNext:
-                (chapterCountSnapshot.data ?? 0) > 0 &&
-                selectedChapter.value < (chapterCountSnapshot.data ?? 0),
-            onPrevious: () {
-              if (selectedChapter.value > 1) {
-                selectedChapter.value--;
-                activeHighlightedVerse.value = null;
-              }
-            },
-            onNext: () {
-              final chapterCount = chapterCountSnapshot.data ?? 0;
-              if (chapterCount > 0 && selectedChapter.value < chapterCount) {
-                selectedChapter.value++;
-                activeHighlightedVerse.value = null;
-              }
-            },
-            onJumpToVerse: verses.isEmpty
-                ? null
-                : () async {
-                    final selected = await showModalBottomSheet<int>(
-                      context: context,
-                      useSafeArea: true,
-                      builder: (context) => _VerseJumpSheet(
-                        verseCount: verses.length,
-                        selectedVerse: activeHighlightedVerse.value,
-                      ),
-                    );
-                    if (selected == null) {
-                      return;
-                    }
-                    activeHighlightedVerse.value = selected;
-                    pendingVerseJump.value = selected;
-                  },
-            onSelectPassage:
-                booksSnapshot.hasData &&
-                    (booksSnapshot.data?.isNotEmpty ?? false)
-                ? () async {
-                    final books = booksSnapshot.data;
-                    if (books == null || books.isEmpty) {
-                      return;
-                    }
-                    final result =
-                        await showModalBottomSheet<_PassageSelectionResult>(
-                          context: context,
-                          useRootNavigator: true,
-                          isScrollControlled: true,
-                          useSafeArea: true,
-                          backgroundColor: Colors.transparent,
-                          builder: (context) {
-                            return _PassageSelectorSheet(
-                              books: books,
-                              initialBookNumber: selectedBookNumber.value,
-                              initialChapter: selectedChapter.value,
-                              translation: translation.value,
-                              bibleService: bibleService,
-                            );
-                          },
-                        );
-
-                    if (result != null) {
-                      selectedBookNumber.value = result.book.number;
-                      selectedChapter.value = result.chapter;
-                    }
-                  }
-                : null,
-            onOpenWheel: openScrollWheelNavigation,
-            onDisplayOptions: () {
-              showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                useRootNavigator: true,
-                useSafeArea: true,
-                backgroundColor: Colors.transparent,
-                builder: (context) => _DisplayOptionsSheet(
-                  fontScale: fontScale.value,
-                  onFontScaleChanged: (value) => fontScale.value = value,
-                  fontStyle: readingFontStyle.value,
-                  onFontStyleChanged: (value) => readingFontStyle.value = value,
-                  translation: translation.value,
-                  onTranslationChanged: (value) {
-                    translation.value = value;
-                    selectedBookNumber.value = null;
-                    selectedChapter.value = 1;
-                    final profile = profileAsync.valueOrNull;
-                    if (profile != null) {
-                      ref
-                          .read(appDatabaseProvider)
-                          .upsertProfile(
-                            profile.copyWith(translation: value),
-                          );
-                    }
-                  },
-                ),
-              );
-            },
-          ),
-          Expanded(
-            child: Builder(
-              builder: (context) {
-                if (booksSnapshot.hasError) {
-                  return _CenteredMessage(
-                    'Unable to load books: ${booksSnapshot.error}',
-                  );
-                }
-                if (chapterCountSnapshot.hasError) {
-                  return _CenteredMessage(
-                    'Unable to load chapters for ${selectedBook?.name ?? 'this book'}: ${chapterCountSnapshot.error}',
-                  );
-                }
-                if (passageSnapshot.hasError) {
-                  return _CenteredMessage(
-                    'Unable to load passage: ${passageSnapshot.error}',
-                  );
-                }
-                if (booksSnapshot.data?.isEmpty ?? true) {
-                  return const _CenteredMessage(
-                    'No books available for this translation.',
-                  );
-                }
-                if (verses.isEmpty) {
-                  return const _CenteredMessage(
-                    'Select a passage to begin reading.',
-                  );
-                }
-
-                final textStyle = _readingTextStyle(
-                  context,
-                  fontScale.value,
-                  readingFontStyle.value,
-                );
-                final verseNumberStyle = textStyle.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: _bibleTextSecondary.withValues(alpha: 0.9),
-                );
-
-                final highlightVerseNumber = activeHighlightedVerse.value;
-
-                return Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    0,
-                    16,
-                    standardBottomContentPadding(context),
-                  ),
-                  child: SizedBox.expand(
-                    child: PremiumGlassCard(
-                      padding: EdgeInsets.zero,
-                      borderRadius: BorderRadius.circular(28),
-                      child: Column(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                            child: _ReaderStatusStrip(
-                              chapterNotes: chapterPersonalNotes,
-                              chapterBookmarks: chapterBookmarks,
-                            ),
-                          ),
-                          const Divider(height: 1, color: _bibleChromeBorder),
-                          Expanded(
-                            child: ListView.separated(
-                              padding: const EdgeInsets.fromLTRB(
-                                18,
-                                18,
-                                18,
-                                24,
-                              ),
-                              itemCount: verses.length,
-                              separatorBuilder: (context, index) =>
-                                  const SizedBox(height: 14),
-                              itemBuilder: (context, index) {
-                                final verse = verses[index];
-                                final verseNotes =
-                                    notesByVerse[verse.verse] ?? <Note>[];
-                                final bookmarkNote = verseNotes
-                                    .firstWhereOrNull(
-                                      _isBookmark,
-                                    );
-                                final highlightNote = verseNotes
-                                    .firstWhereOrNull(_isHighlight);
-                                final inlineNote = verseNotes.firstWhereOrNull(
-                                  _isPersonalNote,
-                                );
-                                final verseKey = verseItemKeys.putIfAbsent(
-                                  verse.verse,
-                                  GlobalKey.new,
-                                );
-                                if (pendingVerseJump.value == verse.verse) {
-                                  WidgetsBinding.instance.addPostFrameCallback((
-                                    _,
-                                  ) {
-                                    final verseContext =
-                                        verseKey.currentContext;
-                                    if (verseContext != null) {
-                                      Scrollable.ensureVisible(
-                                        verseContext,
-                                        duration: const Duration(
-                                          milliseconds: 240,
-                                        ),
-                                        curve: Curves.easeOutCubic,
-                                        alignment: 0.15,
-                                      );
-                                    }
-                                    if (pendingVerseJump.value == verse.verse) {
-                                      pendingVerseJump.value = null;
-                                    }
-                                  });
-                                }
-
-                                final hasReaderHighlight =
-                                    highlightVerseNumber == verse.verse;
-
-                                return _VerseReadingCard(
-                                  key: verseKey,
-                                  verse: verse,
-                                  textStyle: textStyle,
-                                  verseNumberStyle: verseNumberStyle,
-                                  bookmarkNote: bookmarkNote,
-                                  highlightNote: highlightNote,
-                                  inlineNote: inlineNote,
-                                  isFocused: hasReaderHighlight,
-                                  onPressed: () async {
-                                    final saved = await _showVerseActionSheet(
-                                      context,
-                                      ref,
-                                      verse: verse,
-                                      existingNotes: verseNotes,
-                                    );
-                                    if (saved) {
-                                      notesRefreshTick.value++;
-                                    }
-                                  },
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
   }
-}
 
-TextStyle _readingTextStyle(
-  BuildContext context,
-  double scale,
-  ReadingFontStyle style,
-) {
-  final base =
-      Theme.of(context).textTheme.bodyLarge ??
-      const TextStyle(fontSize: 16, height: 1.5);
-  final baseSize = base.fontSize ?? 16;
-  final fontFamilyFallback = style == ReadingFontStyle.serif
-      ? const <String>['Noto Serif', 'Merriweather', 'Times New Roman', 'serif']
-      : base.fontFamilyFallback;
-
-  return base.copyWith(
-    fontSize: baseSize * scale,
-    height: 1.6,
-    fontFamilyFallback: fontFamilyFallback,
-  );
-}
-
-class _ReaderStatusStrip extends StatelessWidget {
-  const _ReaderStatusStrip({
-    required this.chapterNotes,
-    required this.chapterBookmarks,
-  });
-
-  final int chapterNotes;
-  final int chapterBookmarks;
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        children: [
-          _CompactReaderMetaChip(
-            icon: Icons.sticky_note_2_outlined,
-            label: '$chapterNotes notes',
-          ),
-          const SizedBox(width: 8),
-          _CompactReaderMetaChip(
-            icon: Icons.bookmark_outline_rounded,
-            label: '$chapterBookmarks bookmarks',
-          ),
-          const SizedBox(width: 8),
-          const _CompactReaderMetaChip(
-            icon: Icons.touch_app_outlined,
-            label: 'Tap verse for actions',
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CompactReaderMetaChip extends StatelessWidget {
-  const _CompactReaderMetaChip({
-    required this.icon,
-    required this.label,
-  });
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = PremiumSurfaceScope.of(context);
-    final isDarkBackdrop = palette.backdropPrimaryText.computeLuminance() > 0.7;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      decoration: BoxDecoration(
-        color: isDarkBackdrop
-            ? const Color(0x40111821)
-            : const Color(0xFFF3EAD1),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: isDarkBackdrop ? _bibleChromeBorder : const Color(0xFFE0CFA1),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            icon,
-            size: 15,
-            color: isDarkBackdrop
-                ? _bibleTextSecondary
-                : const Color(0xFF5B4A2F),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: isDarkBackdrop
-                  ? _bibleTextSecondary
-                  : const Color(0xFF5B4A2F),
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _VerseReadingCard extends StatelessWidget {
-  const _VerseReadingCard({
-    required this.verse,
-    required this.textStyle,
-    required this.verseNumberStyle,
-    required this.bookmarkNote,
-    required this.highlightNote,
-    required this.inlineNote,
-    required this.isFocused,
-    required this.onPressed,
-    super.key,
-  });
-
-  final Verse verse;
-  final TextStyle textStyle;
-  final TextStyle verseNumberStyle;
-  final Note? bookmarkNote;
-  final Note? highlightNote;
-  final Note? inlineNote;
-  final bool isFocused;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = PremiumSurfaceScope.of(context);
-    final isDarkBackdrop = palette.backdropPrimaryText.computeLuminance() > 0.7;
-    final theme = Theme.of(context);
-    final verseText = Text(
-      verse.text,
-      style: textStyle.copyWith(
-        color: isDarkBackdrop ? _bibleTextPrimary : const Color(0xFF2A241A),
-        shadows: isDarkBackdrop
-            ? const [
-                Shadow(
-                  color: Color(0x90000000),
-                  blurRadius: 2,
-                ),
-              ]
-            : null,
-      ),
-    );
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      decoration: BoxDecoration(
-        color: highlightNote != null
-            ? (isDarkBackdrop
-                  ? _bibleHighlightSurface
-                  : const Color(0x1AF6C454))
-            : (isDarkBackdrop
-                  ? const Color(0xCC18212C)
-                  : const Color(0xFFF8F1DE)),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: isFocused
-              ? _bibleAccent
-              : (isDarkBackdrop ? _bibleChromeBorder : const Color(0xFFD7C7A0)),
-          width: isFocused ? 1.3 : 1,
-        ),
-        boxShadow: <BoxShadow>[
-          if (!isDarkBackdrop)
-            const BoxShadow(
-              color: Color(0x12000000),
-              blurRadius: 12,
-              offset: Offset(0, 6),
-            ),
-          if (isFocused)
-            const BoxShadow(
-              color: Color(0x33249BFF),
-              blurRadius: 22,
-              offset: Offset(0, 12),
-            ),
-        ],
-      ),
-      child: InkWell(
-        onTap: onPressed,
-        onLongPress: onPressed,
-        borderRadius: BorderRadius.circular(22),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: isFocused
-                          ? _bibleAccentSoft
-                          : (isDarkBackdrop
-                                ? _bibleSurface
-                                : const Color(0xFF454D57)),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: isDarkBackdrop
-                            ? _bibleChromeBorder
-                            : const Color(0xFF566171),
-                      ),
-                    ),
-                    child: Text(
-                      '${verse.verse}',
-                      style: verseNumberStyle.copyWith(
-                        color: isFocused
-                            ? _bibleAccent
-                            : (isDarkBackdrop
-                                  ? _bibleTextSecondary
-                                  : const Color(0xFFE9EEF8)),
-                        fontWeight: FontWeight.w800,
-                        fontSize: (textStyle.fontSize ?? 16) * 0.72,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(child: verseText),
-                  if (bookmarkNote != null || highlightNote != null)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 10, top: 2),
-                      child: Column(
-                        children: [
-                          if (bookmarkNote != null)
-                            const Icon(
-                              Icons.bookmark_rounded,
-                              size: 18,
-                              color: _bibleAccent,
-                            ),
-                          if (highlightNote != null)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 6),
-                              child: Icon(
-                                Icons.highlight_alt_rounded,
-                                size: 18,
-                                color: Color(0xFFF6D566),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-              if (inlineNote != null) ...[
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: isDarkBackdrop
-                        ? _bibleSurfaceStrong
-                        : const Color(0xFFF2E6C7),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: isDarkBackdrop
-                          ? _bibleChromeBorder
-                          : const Color(0xFFD7C7A0),
-                    ),
-                  ),
+  Widget _verse(Verse verse, List<Note> notes) {
+    final selected =
+        _selection?.contains(verse.book, verse.chapter, verse.verse) ?? false;
+    final marked = notes.any(_isHighlight);
+    final bookmark = notes.any(_isBookmark);
+    final personal = notes.any(_isPersonalNote);
+    final number = verse.verse;
+    final scaler = MediaQuery.textScalerOf(context);
+    final color = selected
+        ? _colors.primaryContainer
+        : marked
+        ? Colors.amber.withValues(alpha: 0.22)
+        : Colors.transparent;
+    return Semantics(
+      key: _verseKeys.putIfAbsent(number, GlobalKey.new),
+      button: true,
+      selected: selected,
+      label:
+          'Verse $number${bookmark ? ', bookmarked' : ''}${marked ? ', highlighted' : ''}${personal ? ', with note' : ''}',
+      hint: 'Open verse actions',
+      child: Material(
+        color: color,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => _verseMenu(verse, notes),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: scaler.scale(_verses.length >= 100 ? 34 : 26),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Personal note',
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: _bibleAccent,
-                          fontWeight: FontWeight.w700,
+                      ExcludeSemantics(
+                        child: Text(
+                          '$number',
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.65,
+                            fontWeight: FontWeight.w700,
+                            color: selected
+                                ? _colors.onPrimaryContainer
+                                : _colors.primary,
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        _noteBody(inlineNote!.text),
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: isDarkBackdrop
-                              ? _bibleTextPrimary
-                              : const Color(0xFF2A241A),
-                          height: 1.5,
+                      if (bookmark)
+                        Icon(Icons.bookmark, size: 15, color: _colors.primary),
+                      if (personal)
+                        Icon(
+                          Icons.sticky_note_2_outlined,
+                          size: 15,
+                          color: _colors.primary,
                         ),
-                      ),
                     ],
                   ),
                 ),
+                Expanded(
+                  child: Text(
+                    verse.text,
+                    style: _style.copyWith(
+                      color: selected
+                          ? _colors.onPrimaryContainer
+                          : _colors.onSurface,
+                    ),
+                  ),
+                ),
               ],
-            ],
+            ),
           ),
         ),
       ),
     );
   }
-}
 
-class _ReaderActionButton extends StatelessWidget {
-  const _ReaderActionButton({
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-    this.emphasized = false,
-    this.compact = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final FutureOr<void> Function()? onPressed;
-  final bool emphasized;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final background = emphasized ? _bibleAccentSoft : _bibleNoteSurface;
-    final foreground = emphasized ? _bibleTextPrimary : _bibleTextSecondary;
-    return Material(
-      color: background,
-      borderRadius: BorderRadius.circular(18),
-      child: InkWell(
-        onTap: onPressed == null ? null : () => onPressed!(),
-        borderRadius: BorderRadius.circular(compact ? 16 : 18),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 12 : 14,
-            vertical: compact ? 10 : 12,
+  Widget _destination(int step, bool compact) {
+    final next = _neighbor(step);
+    final icon = Icon(step < 0 ? Icons.chevron_left : Icons.chevron_right);
+    final action = next == null || _loading ? null : () => _turn(step);
+    final description = step < 0 ? 'Previous chapter' : 'Next chapter';
+    final label = next?.displayText ?? description;
+    if (compact) {
+      return IconButton(
+        tooltip: '$description · $label',
+        onPressed: action,
+        icon: icon,
+      );
+    }
+    return Expanded(
+      child: Tooltip(
+        message: description,
+        child: TextButton(
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            minimumSize: const Size(48, 48),
           ),
+          onPressed: action,
           child: Row(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: step < 0
+                ? MainAxisAlignment.start
+                : MainAxisAlignment.end,
             children: [
-              Icon(icon, size: compact ? 17 : 18, color: foreground),
-              SizedBox(width: compact ? 6 : 8),
-              Text(
-                label,
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: foreground,
-                  fontWeight: FontWeight.w700,
-                  fontSize: compact ? 14 : null,
+              if (step < 0) icon,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (step > 0) icon,
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final focusState = readerFocusProvider(widget.user);
+    final focus = widget.link.initialBook == null && ref.watch(focusState);
+    final media = MediaQuery.of(context);
+    final compact = media.size.width < 375 || media.textScaler.scale(16) > 21;
+    final page = _page;
+    if (page == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Bible')),
+        body: Center(
+          child: _failed
+              ? TextButton(
+                  onPressed: _init,
+                  child: const Text('Could not open Bible. Retry'),
+                )
+              : const CircularProgressIndicator(),
+        ),
+      );
+    }
+    final byVerse = <int, List<Note>>{};
+    for (final n in _notes) {
+      if (n.ref.book == page.book &&
+          n.ref.chapter == page.chapter &&
+          n.ref.verseStart != null) {
+        (byVerse[n.ref.verseStart!] ??= []).add(n);
+      }
+    }
+    final gutter = media.size.width < 360
+        ? 10.0
+        : media.size.width < 600
+        ? 16.0
+        : 32.0;
+    final back = Navigator.of(context).canPop();
+    return Scaffold(
+      backgroundColor: _colors.surface,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 800),
+            child: Column(
+              children: [
+                if (!focus) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      children: [
+                        if (back) const BackButton(),
+                        Expanded(
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              alignment: Alignment.centerLeft,
+                              padding: const EdgeInsets.only(left: 8),
+                              minimumSize: const Size(48, 52),
+                            ),
+                            onPressed: _choose,
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    page.displayText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 17,
+                                    ),
+                                  ),
+                                ),
+                                const Icon(Icons.expand_more, size: 20),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (!compact || !back)
+                          TextButton(
+                            onPressed: _translate,
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                            ),
+                            child: Text(
+                              _version == Translation.kjv ? 'KJV' : 'Shona',
+                            ),
+                          ),
+                        IconButton(
+                          onPressed: _search,
+                          tooltip: 'Search Bible',
+                          icon: const Icon(Icons.search),
+                        ),
+                        if (!compact)
+                          IconButton(
+                            onPressed: _display,
+                            tooltip: 'Reading appearance',
+                            icon: const Icon(Icons.text_fields),
+                          ),
+                        PopupMenuButton<String>(
+                          tooltip: 'Bible tools',
+                          onSelected: (value) {
+                            switch (value) {
+                              case 'saved':
+                                _saved();
+                              case 'display':
+                                _display();
+                              case 'translation':
+                                _translate();
+                              case 'back':
+                                _history(true);
+                              case 'forward':
+                                _history(false);
+                              case 'wheel':
+                                _wheel();
+                              case 'focus':
+                                ref.read(focusState.notifier).state = true;
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(
+                              value: 'saved',
+                              child: Text('Saved verses & notes'),
+                            ),
+                            if (compact)
+                              const PopupMenuItem(
+                                value: 'display',
+                                child: Text('Reading appearance'),
+                              ),
+                            if (compact && back)
+                              const PopupMenuItem(
+                                value: 'translation',
+                                child: Text('Translation'),
+                              ),
+                            if (widget.link.initialBook == null)
+                              const PopupMenuItem(
+                                value: 'focus',
+                                child: Text('Focus mode'),
+                              ),
+                            const PopupMenuItem(
+                              value: 'wheel',
+                              child: Text('Scroll wheels'),
+                            ),
+                            const PopupMenuDivider(),
+                            PopupMenuItem(
+                              value: 'back',
+                              enabled: _past.isNotEmpty,
+                              child: Text(
+                                _past.isEmpty
+                                    ? 'Go back'
+                                    : 'Back to ${_past.last.page.displayText}',
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'forward',
+                              enabled: _future.isNotEmpty,
+                              child: Text(
+                                _future.isEmpty
+                                    ? 'Go forward'
+                                    : 'Forward to ${_future.last.page.displayText}',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_loading)
+                    const LinearProgressIndicator(minHeight: 1)
+                  else
+                    const Divider(height: 1),
+                ],
+                Expanded(
+                  child: GestureDetector(
+                    key: _viewport,
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragEnd: (d) {
+                      final speed = d.primaryVelocity ?? 0;
+                      if (speed.abs() > 320) _turn(speed < 0 ? 1 : -1);
+                    },
+                    child: NotificationListener<ScrollEndNotification>(
+                      onNotification: _track,
+                      child: Scrollbar(
+                        controller: _scroll,
+                        child: SingleChildScrollView(
+                          controller: _scroll,
+                          padding: EdgeInsets.fromLTRB(gutter, 20, gutter, 24),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Semantics(
+                                header: true,
+                                child: Text(
+                                  page.displayText,
+                                  textAlign: TextAlign.center,
+                                  style: _style.copyWith(
+                                    fontSize: 28,
+                                    height: 1.3,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '${_translationLabel(_version)} · ${_verses.length} verses',
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(color: _colors.onSurfaceVariant),
+                              ),
+                              const SizedBox(height: 16),
+                              for (final v in _verses)
+                                _verse(v, byVerse[v.verse] ?? const []),
+                              const SizedBox(height: 8),
+                              Center(
+                                child: TextButton.icon(
+                                  onPressed: () => _jump(1),
+                                  icon: const Icon(Icons.vertical_align_top),
+                                  label: const Text('Chapter start'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _destination(-1, compact),
+                    if (focus)
+                      IconButton(
+                        tooltip: 'Exit focus mode',
+                        onPressed: () =>
+                            ref.read(focusState.notifier).state = false,
+                        icon: const Icon(Icons.fullscreen_exit),
+                      ),
+                    Flexible(
+                      child: TextButton(
+                        onPressed: () => _choose(verse: true),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                        ),
+                        child: Text(
+                          focus ? page.displayText : 'Go to verse',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    _destination(1, compact),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1015,26 +958,244 @@ class _ReaderActionButton extends StatelessWidget {
   }
 }
 
-class _CenteredMessage extends StatelessWidget {
-  const _CenteredMessage(this.message);
+class _Picker extends StatefulWidget {
+  const _Picker({required this.page, required this.books, this.verses});
+  final BibleRef page;
+  final List<BibleBook> books;
+  final List<Verse>? verses;
+  @override
+  State<_Picker> createState() => _PickerState();
+}
 
-  final String message;
-
+class _PickerState extends State<_Picker> {
+  late String? _book = widget.verses == null ? null : widget.page.book;
+  String _query = '';
   @override
   Widget build(BuildContext context) {
-    final palette = PremiumSurfaceScope.of(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Text(
-          message,
-          style:
-              Theme.of(
-                context,
-              ).textTheme.bodyLarge?.copyWith(
-                color: palette.backdropSecondaryText,
+    final verse = widget.verses != null;
+    final name = _book;
+    final media = MediaQuery.of(context);
+    final items = widget.books
+        .where((b) => b.name.toLowerCase().contains(_query.toLowerCase()))
+        .toList();
+    final size = media.textScaler.scale(52).clamp(54.0, 116.0);
+    return Padding(
+      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+      child: SizedBox(
+        height: media.size.height * 0.75,
+        child: Column(
+          children: [
+            Row(
+              children: [
+                if (!verse && name != null)
+                  IconButton(
+                    tooltip: 'All books',
+                    onPressed: () => setState(() {
+                      _book = null;
+                      _query = '';
+                    }),
+                    icon: const Icon(Icons.arrow_back),
+                  )
+                else
+                  const SizedBox(width: 18),
+                Expanded(
+                  child: Text(
+                    name == null
+                        ? 'Choose a book'
+                        : verse
+                        ? '${widget.page.displayText} · Verse'
+                        : '$name · Chapter',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            if (name == null) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: TextField(
+                  onChanged: (v) => setState(() => _query = v.trim()),
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Find a book',
+                  ),
+                ),
               ),
-          textAlign: TextAlign.center,
+              Expanded(
+                child: items.isEmpty
+                    ? const Center(child: Text('No books found'))
+                    : ListView.builder(
+                        key: const ValueKey('books'),
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        itemCount: items.length + (_query.isEmpty ? 1 : 0),
+                        itemBuilder: (c, i) {
+                          if (i == 0 && _query.isEmpty) {
+                            return ListTile(
+                              leading: const Icon(Icons.grid_view),
+                              title: Text('Chapters in ${widget.page.book}'),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: () {
+                                FocusScope.of(context).unfocus();
+                                setState(() => _book = widget.page.book);
+                              },
+                            );
+                          }
+                          final index = _query.isEmpty ? i - 1 : i;
+                          final b = items[index];
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (index == 0 ||
+                                  b.testament != items[index - 1].testament)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    14,
+                                    16,
+                                    6,
+                                  ),
+                                  child: Text(
+                                    b.number <= 39
+                                        ? 'Old Testament'
+                                        : 'New Testament',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleSmall,
+                                  ),
+                                ),
+                              ListTile(
+                                title: Text(b.name),
+                                selected: b.name == widget.page.book,
+                                trailing: const Icon(Icons.chevron_right),
+                                onTap: () {
+                                  FocusScope.of(context).unfocus();
+                                  setState(() => _book = b.name);
+                                },
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+              ),
+            ] else
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (_, box) => GridView.builder(
+                    padding: const EdgeInsets.all(12),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: ((box.maxWidth - 24) / size)
+                          .floor()
+                          .clamp(1, 10),
+                      mainAxisExtent: size,
+                    ),
+                    itemCount: widget.verses?.length ?? _count(name),
+                    itemBuilder: (context, i) {
+                      final n = widget.verses?[i].verse ?? i + 1;
+                      final selected =
+                          !verse &&
+                          name == widget.page.book &&
+                          n == widget.page.chapter;
+                      return Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            backgroundColor: selected
+                                ? Theme.of(context).colorScheme.primaryContainer
+                                : null,
+                          ),
+                          onPressed: () => Navigator.pop(
+                            context,
+                            BibleRef(
+                              book: name,
+                              chapter: verse ? widget.page.chapter : n,
+                              verseStart: verse ? n : null,
+                            ),
+                          ),
+                          child: Text(
+                            '$n',
+                            semanticsLabel: verse ? 'Verse $n' : 'Chapter $n',
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Saved extends StatelessWidget {
+  const _Saved({required this.notes});
+  final List<Note> notes;
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 3,
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.72,
+        child: Column(
+          children: [
+            const TabBar(
+              isScrollable: true,
+              tabAlignment: TabAlignment.center,
+              tabs: [
+                Tab(text: 'Bookmarks'),
+                Tab(text: 'Highlights'),
+                Tab(text: 'Notes'),
+              ],
+            ),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  for (final check in [
+                    _isBookmark,
+                    _isHighlight,
+                    _isPersonalNote,
+                  ])
+                    Builder(
+                      builder: (context) {
+                        final items = notes.where(check).toList();
+                        if (items.isEmpty) {
+                          return const Center(
+                            child: Padding(
+                              padding: EdgeInsets.all(20),
+                              child: Text('Tap a verse to save it here.'),
+                            ),
+                          );
+                        }
+                        return ListView.builder(
+                          itemCount: items.length,
+                          itemBuilder: (context, i) {
+                            final n = items[i];
+                            return ListTile(
+                              title: Text(n.ref.displayText),
+                              subtitle: Text(
+                                _noteBody(n.text),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onTap: () => Navigator.pop(context, n.ref),
+                              trailing: const Icon(Icons.chevron_right),
+                            );
+                          },
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1046,6 +1207,7 @@ Future<bool> _showVerseActionSheet(
   WidgetRef ref, {
   required Verse verse,
   required List<Note> existingNotes,
+  required Translation translation,
 }) async {
   final existingBookmark = existingNotes.firstWhereOrNull(_isBookmark);
   final existingHighlight = existingNotes.firstWhereOrNull(_isHighlight);
@@ -1053,126 +1215,72 @@ Future<bool> _showVerseActionSheet(
 
   final action = await showModalBottomSheet<String>(
     context: context,
+    showDragHandle: true,
+    useSafeArea: true,
     isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (context) {
-      final mediaQuery = MediaQuery.of(context);
+    builder: (c) {
+      Widget option(String value, IconData icon, String title) => ListTile(
+        leading: Icon(icon),
+        title: Text(title),
+        onTap: () => Navigator.pop(c, value),
+      );
       return SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: mediaQuery.size.height * 0.82,
-          ),
-          child: Container(
-            decoration: const BoxDecoration(
-              color: _bibleSurfaceStrong,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-            ),
-            child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                18,
-                12,
-                18,
-                22 + mediaQuery.viewInsets.bottom,
+        top: false,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(
+                  '${verse.book} ${verse.chapter}:${verse.verse}',
+                  style: Theme.of(c).textTheme.titleLarge,
+                ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 48,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: _bibleTextSecondary.withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: SelectableText(
+                  verse.text,
+                  style: const TextStyle(
+                    fontFamily: 'serif',
+                    height: 1.5,
+                    fontSize: 18,
                   ),
-                  const SizedBox(height: 18),
-                  Text(
-                    '${verse.book} ${verse.chapter}:${verse.verse}',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      color: _bibleTextPrimary,
-                      fontWeight: FontWeight.w800,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    verse.text,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: _bibleTextSecondary,
-                      height: 1.5,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 18),
-                  _VerseActionTile(
-                    icon: Icons.copy_all_outlined,
-                    title: 'Copy verse text',
-                    subtitle: 'Keep this verse on your clipboard',
-                    onTap: () => Navigator.pop(context, 'copy'),
-                  ),
-                  _VerseActionTile(
-                    icon: Icons.share_outlined,
-                    title: 'Share verse',
-                    subtitle: 'Send it to someone else quickly',
-                    onTap: () => Navigator.pop(context, 'share'),
-                  ),
-                  _VerseActionTile(
-                    icon: Icons.bookmark_add_rounded,
-                    title: existingBookmark == null
-                        ? 'Bookmark verse'
-                        : 'Update bookmark',
-                    subtitle: 'Save it in your study library',
-                    onTap: () => Navigator.pop(context, 'bookmark'),
-                  ),
-                  _VerseActionTile(
-                    icon: Icons.highlight_alt_rounded,
-                    title: existingHighlight == null
-                        ? 'Highlight verse'
-                        : 'Update highlight',
-                    subtitle: 'Mark it visually in the chapter',
-                    onTap: () => Navigator.pop(context, 'highlight'),
-                  ),
-                  _VerseActionTile(
-                    icon: Icons.sticky_note_2_outlined,
-                    title: existingPersonal == null
-                        ? 'Add personal note'
-                        : 'Edit personal note',
-                    subtitle: 'Capture your reflection or observation',
-                    onTap: () => Navigator.pop(context, 'note'),
-                  ),
-                  if (existingBookmark != null)
-                    _VerseActionTile(
-                      icon: Icons.bookmark_remove_outlined,
-                      title: 'Remove bookmark',
-                      subtitle: 'Clear this saved marker',
-                      destructive: true,
-                      onTap: () => Navigator.pop(context, 'remove_bookmark'),
-                    ),
-                  if (existingHighlight != null)
-                    _VerseActionTile(
-                      icon: Icons.highlight_off_outlined,
-                      title: 'Remove highlight',
-                      subtitle: 'Return the verse to normal reading',
-                      destructive: true,
-                      onTap: () => Navigator.pop(context, 'remove_highlight'),
-                    ),
-                  if (existingPersonal != null)
-                    _VerseActionTile(
-                      icon: Icons.delete_outline,
-                      title: 'Remove personal note',
-                      subtitle: 'Delete your saved note for this verse',
-                      destructive: true,
-                      onTap: () => Navigator.pop(context, 'remove_note'),
-                    ),
-                ],
+                ),
               ),
-            ),
+              if (existingPersonal != null)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(_noteBody(existingPersonal.text)),
+                ),
+              const Divider(),
+              option(
+                existingBookmark == null ? 'bookmark' : 'remove_bookmark',
+                Icons.bookmark_outline,
+                existingBookmark == null ? 'Bookmark' : 'Remove bookmark',
+              ),
+              option(
+                existingHighlight == null ? 'highlight' : 'remove_highlight',
+                Icons.border_color_outlined,
+                existingHighlight == null ? 'Highlight' : 'Remove highlight',
+              ),
+              option(
+                'note',
+                Icons.edit_note,
+                existingPersonal == null ? 'Add note' : 'Edit note',
+              ),
+              if (existingPersonal != null)
+                option('remove_note', Icons.delete_outline, 'Remove note'),
+              option('copy', Icons.copy_outlined, 'Copy verse'),
+              option('share', Icons.ios_share, 'Share verse'),
+            ],
           ),
         ),
       );
     },
   );
-
+  if (!context.mounted) return false;
   if (action == null) {
     return false;
   }
@@ -1193,7 +1301,8 @@ Future<bool> _showVerseActionSheet(
 
   if (action == 'share') {
     await Share.share(
-      '${verse.book} ${verse.chapter}:${verse.verse}\n${verse.text}',
+      '${verse.book} ${verse.chapter}:${verse.verse}\n${verse.text}\n'
+      '$studyMateWebUrl/?passage=${Uri.encodeComponent(verse.book)}%20${verse.chapter}:${verse.verse}&translation=${translation.name}',
     );
     return false;
   }
@@ -1292,7 +1401,7 @@ Future<bool> _showVerseActionSheet(
 
 bool _isBookmark(Note note) => note.text.startsWith('[bookmark]');
 bool _isHighlight(Note note) => note.text.startsWith('[highlight]');
-bool _isPersonalNote(Note note) => note.text.startsWith('[note]');
+bool _isPersonalNote(Note note) => !_isBookmark(note) && !_isHighlight(note);
 
 String _noteBody(String value) {
   return value
@@ -1312,36 +1421,6 @@ Future<String?> _showPersonalNoteEditor(
       return _PersonalNoteEditorDialog(initialValue: initialValue);
     },
   );
-}
-
-class _BibleActionIcon extends StatelessWidget {
-  const _BibleActionIcon({
-    required this.icon,
-    required this.tooltip,
-    this.onPressed,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 1),
-      child: Material(
-        color: _bibleChrome,
-        borderRadius: BorderRadius.circular(12),
-        child: IconButton(
-          tooltip: tooltip,
-          onPressed: onPressed,
-          constraints: const BoxConstraints.tightFor(width: 38, height: 38),
-          padding: EdgeInsets.zero,
-          icon: Icon(icon, color: _bibleTextPrimary, size: 20),
-        ),
-      ),
-    );
-  }
 }
 
 class _PersonalNoteEditorDialog extends StatefulWidget {
@@ -1397,686 +1476,6 @@ class _PersonalNoteEditorDialogState extends State<_PersonalNoteEditorDialog> {
   }
 }
 
-class _VerseActionTile extends StatelessWidget {
-  const _VerseActionTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-    this.destructive = false,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-  final bool destructive;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = destructive ? const Color(0xFFFFB3B3) : _bibleTextPrimary;
-    final subtitleColor = destructive
-        ? const Color(0xFFFFD6D6)
-        : _bibleTextSecondary;
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: ListTile(
-        tileColor: _bibleNoteSurface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: _bibleChromeBorder),
-        ),
-        leading: Icon(icon, color: color),
-        title: Text(
-          title,
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            color: color,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        subtitle: Text(
-          subtitle,
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: subtitleColor),
-        ),
-        onTap: onTap,
-      ),
-    );
-  }
-}
-
-class _QuickNavigationBar extends StatelessWidget {
-  const _QuickNavigationBar({
-    required this.bookName,
-    required this.chapter,
-    required this.translationLabel,
-    required this.verseCount,
-    required this.canGoPrevious,
-    required this.canGoNext,
-    required this.onPrevious,
-    required this.onNext,
-    required this.onJumpToVerse,
-    required this.onSelectPassage,
-    required this.onOpenWheel,
-    required this.onDisplayOptions,
-  });
-
-  final String? bookName;
-  final int chapter;
-  final String translationLabel;
-  final int verseCount;
-  final bool canGoPrevious;
-  final bool canGoNext;
-  final VoidCallback onPrevious;
-  final VoidCallback onNext;
-  final Future<void> Function()? onJumpToVerse;
-  final Future<void> Function()? onSelectPassage;
-  final Future<void> Function()? onOpenWheel;
-  final VoidCallback? onDisplayOptions;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-      child: Container(
-        decoration: BoxDecoration(
-          color: _bibleSurface,
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: _bibleChromeBorder),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  _ChapterChromeButton(
-                    icon: Icons.chevron_left_rounded,
-                    tooltip: 'Previous chapter',
-                    onPressed: canGoPrevious ? onPrevious : null,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      children: [
-                        Text(
-                          '${bookName ?? 'Bible'} $chapter',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: _bibleTextPrimary,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 16,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '$translationLabel • $verseCount verses',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: _bibleTextSecondary,
-                            fontWeight: FontWeight.w500,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  _ChapterChromeButton(
-                    icon: Icons.chevron_right_rounded,
-                    tooltip: 'Next chapter',
-                    onPressed: canGoNext ? onNext : null,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _ReaderActionButton(
-                      icon: Icons.menu_book_rounded,
-                      label: 'Passage',
-                      onPressed: onSelectPassage,
-                      emphasized: true,
-                      compact: true,
-                    ),
-                    const SizedBox(width: 8),
-                    _ReaderActionButton(
-                      icon: Icons.pin_drop_outlined,
-                      label: 'Verse',
-                      onPressed: onJumpToVerse,
-                      compact: true,
-                    ),
-                    const SizedBox(width: 8),
-                    _ReaderActionButton(
-                      icon: Icons.unfold_more_rounded,
-                      label: 'Wheel',
-                      onPressed: onOpenWheel,
-                      compact: true,
-                    ),
-                    const SizedBox(width: 8),
-                    _ReaderActionButton(
-                      icon: Icons.text_fields_rounded,
-                      label: 'Display',
-                      onPressed: onDisplayOptions,
-                      compact: true,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ChapterChromeButton extends StatelessWidget {
-  const _ChapterChromeButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback? onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: _bibleChrome,
-      borderRadius: BorderRadius.circular(16),
-      child: IconButton(
-        icon: Icon(icon, color: _bibleTextPrimary),
-        tooltip: tooltip,
-        onPressed: onPressed,
-      ),
-    );
-  }
-}
-
-class _VerseJumpSheet extends StatelessWidget {
-  const _VerseJumpSheet({
-    required this.verseCount,
-    required this.selectedVerse,
-  });
-
-  final int verseCount;
-  final int? selectedVerse;
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = standardBottomContentPadding(context);
-    final theme = Theme.of(context);
-
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.58,
-      decoration: const BoxDecoration(
-        color: _bibleSurfaceStrong,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: Column(
-        children: [
-          const SizedBox(height: 12),
-          Container(
-            width: 48,
-            height: 4,
-            decoration: BoxDecoration(
-              color: _bibleTextSecondary.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(999),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            'Jump to verse',
-            style: theme.textTheme.titleLarge?.copyWith(
-              color: _bibleTextPrimary,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Select a verse and we will move the reader straight to it.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: _bibleTextSecondary,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: GridView.builder(
-              padding: EdgeInsets.fromLTRB(16, 8, 16, bottomInset),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 6,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-              ),
-              itemCount: verseCount,
-              itemBuilder: (context, index) {
-                final verseNo = index + 1;
-                final isSelected = verseNo == selectedVerse;
-
-                return FilledButton.tonal(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: isSelected
-                        ? _bibleAccent
-                        : _bibleNoteSurface,
-                    foregroundColor: isSelected
-                        ? const Color(0xFF0F1E33)
-                        : _bibleTextPrimary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    side: const BorderSide(color: _bibleChromeBorder),
-                    padding: EdgeInsets.zero,
-                  ),
-                  onPressed: () => Navigator.of(context).pop(verseNo),
-                  child: Text(
-                    '$verseNo',
-                    style: TextStyle(
-                      fontWeight: isSelected
-                          ? FontWeight.w800
-                          : FontWeight.w600,
-                      fontSize: 16,
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StudyLibrarySheet extends StatefulWidget {
-  const _StudyLibrarySheet({
-    required this.notes,
-    required this.onOpen,
-    required this.onDelete,
-  });
-
-  final List<Note> notes;
-  final ValueChanged<Note> onOpen;
-  final Future<void> Function(Note note) onDelete;
-
-  @override
-  State<_StudyLibrarySheet> createState() => _StudyLibrarySheetState();
-}
-
-class _StudyLibrarySheetState extends State<_StudyLibrarySheet>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController = TabController(
-    length: 3,
-    vsync: this,
-  )..addListener(_handleTabChange);
-
-  @override
-  void dispose() {
-    _tabController
-      ..removeListener(_handleTabChange)
-      ..dispose();
-    super.dispose();
-  }
-
-  void _handleTabChange() {
-    if (!_tabController.indexIsChanging) {
-      setState(() {});
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = standardBottomContentPadding(context);
-    final bookmarks = widget.notes.where(_isBookmark).toList();
-    final highlights = widget.notes.where(_isHighlight).toList();
-    final personal = widget.notes.where(_isPersonalNote).toList();
-    final tabs = <List<Note>>[bookmarks, highlights, personal];
-    final activeCount = tabs[_tabController.index].length;
-    final maxHeight = MediaQuery.of(context).size.height * 0.75;
-    final bodyHeight = activeCount == 0
-        ? 132.0
-        : (activeCount * 108.0).clamp(132.0, 380.0);
-    const headerHeight = 164.0;
-    final sheetHeight = (headerHeight + bodyHeight + bottomInset).clamp(
-      320.0,
-      maxHeight,
-    );
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      height: sheetHeight,
-      decoration: const BoxDecoration(
-        color: _bibleSurfaceStrong,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: Column(
-        children: [
-          const SizedBox(height: 12),
-          Container(
-            width: 48,
-            height: 4,
-            decoration: BoxDecoration(
-              color: _bibleTextSecondary.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(999),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            'Study Library',
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              color: _bibleTextPrimary,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Reopen saved verses, notes, and highlights from your reading journey.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: const Color(0xDDE3ECFF),
-              height: 1.45,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 12),
-          TabBar(
-            controller: _tabController,
-            labelColor: _bibleTextPrimary,
-            unselectedLabelColor: const Color(0x99D8E2F2),
-            indicatorColor: _bibleAccent,
-            indicatorWeight: 3,
-            labelStyle: const TextStyle(
-              fontWeight: FontWeight.w700,
-              fontSize: 16,
-            ),
-            unselectedLabelStyle: const TextStyle(
-              fontWeight: FontWeight.w600,
-              fontSize: 16,
-            ),
-            tabs: const [
-              Tab(text: 'Bookmarks'),
-              Tab(text: 'Highlights'),
-              Tab(text: 'Notes'),
-            ],
-          ),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _MarkerList(
-                  notes: bookmarks,
-                  emptyLabel: 'No bookmarks yet.',
-                  bottomInset: bottomInset,
-                  onOpen: widget.onOpen,
-                  onDelete: widget.onDelete,
-                ),
-                _MarkerList(
-                  notes: highlights,
-                  emptyLabel: 'No highlights yet.',
-                  bottomInset: bottomInset,
-                  onOpen: widget.onOpen,
-                  onDelete: widget.onDelete,
-                ),
-                _MarkerList(
-                  notes: personal,
-                  emptyLabel: 'No personal notes yet.',
-                  bottomInset: bottomInset,
-                  onOpen: widget.onOpen,
-                  onDelete: widget.onDelete,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  bool _isBookmark(Note note) => note.text.startsWith('[bookmark]');
-  bool _isHighlight(Note note) => note.text.startsWith('[highlight]');
-}
-
-class _MarkerList extends StatelessWidget {
-  const _MarkerList({
-    required this.notes,
-    required this.emptyLabel,
-    required this.bottomInset,
-    required this.onOpen,
-    required this.onDelete,
-  });
-
-  final List<Note> notes;
-  final String emptyLabel;
-  final double bottomInset;
-  final ValueChanged<Note> onOpen;
-  final Future<void> Function(Note note) onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    if (notes.isEmpty) {
-      return Center(
-        child: Text(
-          emptyLabel,
-          style:
-              Theme.of(
-                context,
-              ).textTheme.bodyMedium?.copyWith(
-                color: const Color(0xDDE3ECFF),
-                fontWeight: FontWeight.w500,
-              ),
-        ),
-      );
-    }
-    return ListView.separated(
-      padding: EdgeInsets.fromLTRB(12, 12, 12, bottomInset),
-      itemCount: notes.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final note = notes[index];
-        final label =
-            '${note.ref.book} ${note.ref.chapter}:${note.ref.verseStart ?? ''}';
-        final preview = _noteBody(note.text);
-        return ListTile(
-          tileColor: const Color(0x241E2A39),
-          shape: RoundedRectangleBorder(
-            side: const BorderSide(color: _bibleChromeBorder),
-            borderRadius: BorderRadius.circular(18),
-          ),
-          title: Text(
-            label,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-              color: _bibleTextPrimary,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          subtitle: Text(
-            preview,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: const Color(0xDDE3ECFF),
-              height: 1.45,
-            ),
-          ),
-          onTap: () => onOpen(note),
-          trailing: IconButton(
-            icon: const Icon(
-              Icons.delete_outline,
-              color: Color(0xDDE3ECFF),
-            ),
-            onPressed: () => onDelete(note),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _DisplayOptionsSheet extends StatefulWidget {
-  const _DisplayOptionsSheet({
-    required this.fontScale,
-    required this.onFontScaleChanged,
-    required this.fontStyle,
-    required this.onFontStyleChanged,
-    required this.translation,
-    required this.onTranslationChanged,
-  });
-
-  final double fontScale;
-  final ValueChanged<double> onFontScaleChanged;
-  final ReadingFontStyle fontStyle;
-  final ValueChanged<ReadingFontStyle> onFontStyleChanged;
-  final Translation translation;
-  final ValueChanged<Translation> onTranslationChanged;
-
-  @override
-  State<_DisplayOptionsSheet> createState() => _DisplayOptionsSheetState();
-}
-
-class _DisplayOptionsSheetState extends State<_DisplayOptionsSheet> {
-  late double _fontScale = widget.fontScale;
-  late ReadingFontStyle _fontStyle = widget.fontStyle;
-  late Translation _translation = widget.translation;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final mediaQuery = MediaQuery.of(context);
-    return Container(
-      decoration: const BoxDecoration(
-        color: _bibleSurfaceStrong,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          16,
-          24,
-          24 + mediaQuery.viewPadding.bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Align(
-              child: Container(
-                width: 48,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: _bibleTextSecondary.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'Reading preferences',
-              style: theme.textTheme.titleLarge?.copyWith(
-                color: _bibleTextPrimary,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Shape the Bible reader for comfort, clarity, and focus.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: _bibleTextSecondary,
-              ),
-            ),
-            const SizedBox(height: 24),
-            Text(
-              'Font size',
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: _bibleTextPrimary,
-              ),
-            ),
-            Slider(
-              value: _fontScale,
-              min: 0.8,
-              max: 1.6,
-              divisions: 8,
-              label: '${(_fontScale * 100).round()}%',
-              onChanged: (value) {
-                setState(() => _fontScale = value);
-                widget.onFontScaleChanged(value);
-              },
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Font style',
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: _bibleTextPrimary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            SegmentedButton<ReadingFontStyle>(
-              segments: const <ButtonSegment<ReadingFontStyle>>[
-                ButtonSegment(
-                  value: ReadingFontStyle.serif,
-                  label: Text('Serif'),
-                ),
-                ButtonSegment(
-                  value: ReadingFontStyle.sans,
-                  label: Text('Sans-serif'),
-                ),
-              ],
-              selected: <ReadingFontStyle>{_fontStyle},
-              onSelectionChanged: (selection) {
-                final value = selection.first;
-                setState(() => _fontStyle = value);
-                widget.onFontStyleChanged(value);
-              },
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Translation',
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: _bibleTextPrimary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<Translation>(
-              initialValue: _translation,
-              dropdownColor: _bibleSurfaceStrong,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                color: _bibleTextPrimary,
-              ),
-              decoration: InputDecoration(
-                filled: true,
-                fillColor: _bibleNoteSurface,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(18),
-                ),
-              ),
-              items: Translation.values
-                  .map(
-                    (translation) => DropdownMenuItem<Translation>(
-                      value: translation,
-                      child: Text(_translationLabel(translation)),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (value) {
-                if (value == null) {
-                  return;
-                }
-                setState(() => _translation = value);
-                widget.onTranslationChanged(value);
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 String _translationLabel(Translation translation) {
   switch (translation) {
     case Translation.kjv:
@@ -2084,331 +1483,6 @@ String _translationLabel(Translation translation) {
     case Translation.shona:
       return 'Shona Bible';
   }
-}
-
-class _PassageSelectorSheet extends HookWidget {
-  const _PassageSelectorSheet({
-    required this.books,
-    required this.initialBookNumber,
-    required this.initialChapter,
-    required this.translation,
-    required this.bibleService,
-  });
-
-  final List<BibleBook> books;
-  final int? initialBookNumber;
-  final int initialChapter;
-  final Translation translation;
-  final BibleService bibleService;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final mediaQuery = MediaQuery.of(context);
-    final bottomInset = 16 + mediaQuery.viewPadding.bottom;
-    final activeBookNumber = useState<int?>(
-      initialBookNumber ?? books.first.number,
-    );
-
-    final initialTabIndex = _tabIndexFor(
-      activeBookNumber.value ?? books.first.number,
-    );
-    final tabController = useTabController(
-      initialLength: 2,
-      initialIndex: initialTabIndex,
-    );
-
-    useEffect(() {
-      final bookNumber = activeBookNumber.value;
-      if (bookNumber != null) {
-        final index = _tabIndexFor(bookNumber);
-        if (tabController.index != index) {
-          tabController.index = index;
-        }
-      }
-      return null;
-    }, <Object?>[activeBookNumber.value]);
-
-    final selectedChapter = useState(initialChapter);
-
-    useEffect(() {
-      if (activeBookNumber.value == initialBookNumber) {
-        selectedChapter.value = initialChapter;
-      } else {
-        selectedChapter.value = 1;
-      }
-      return null;
-    }, <Object?>[activeBookNumber.value]);
-
-    final activeBook =
-        books.firstWhereOrNull(
-          (book) => book.number == activeBookNumber.value,
-        ) ??
-        books.first;
-
-    final chapterCountFuture = useMemoized(
-      () => bibleService.getChapterCount(activeBook.name, translation),
-      <Object?>[activeBook.number, translation],
-    );
-    final chapterCountSnapshot = useFuture(chapterCountFuture);
-
-    final oldTestamentBooks = useMemoized(
-      () => books.where((book) => book.testament == Testament.old).toList(),
-      <Object?>[books],
-    );
-    final newTestamentBooks = useMemoized(
-      () => books
-          .where((book) => book.testament == Testament.newTestament)
-          .toList(),
-      <Object?>[books],
-    );
-
-    final handleColor = Colors.white.withValues(alpha: 0.35);
-
-    return SafeArea(
-      child: SizedBox(
-        height: mediaQuery.size.height * 0.84,
-        child: Container(
-          decoration: BoxDecoration(
-            color: _bibleChrome,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-            border: Border.all(color: _bibleChromeBorder),
-          ),
-          child: Column(
-            children: <Widget>[
-              const SizedBox(height: 12),
-              Container(
-                width: 48,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: handleColor,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'Select passage',
-                style: theme.textTheme.titleLarge?.copyWith(
-                  color: _bibleTextPrimary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TabBar(
-                controller: tabController,
-                labelColor: _bibleTextPrimary,
-                unselectedLabelColor: _bibleTextSecondary,
-                indicatorColor: const Color(0xFFB8C7DB),
-                tabs: const <Widget>[
-                  Tab(text: 'Old Testament'),
-                  Tab(text: 'New Testament'),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: Column(
-                  children: <Widget>[
-                    Expanded(
-                      flex: 3,
-                      child: TabBarView(
-                        controller: tabController,
-                        children: <Widget>[
-                          _BookGrid(
-                            books: oldTestamentBooks,
-                            activeBook: activeBook,
-                            onSelected: (book) =>
-                                activeBookNumber.value = book.number,
-                          ),
-                          _BookGrid(
-                            books: newTestamentBooks,
-                            activeBook: activeBook,
-                            onSelected: (book) =>
-                                activeBookNumber.value = book.number,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Text(
-                          'Chapters in ${activeBook.name}',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: _bibleTextPrimary,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Expanded(
-                      flex: 4,
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 200),
-                        child: Builder(
-                          key: ValueKey<int?>(activeBook.number),
-                          builder: (context) {
-                            if (chapterCountSnapshot.hasError) {
-                              return Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(16),
-                                  child: Text(
-                                    'Unable to load chapters for ${activeBook.name}.',
-                                    style: const TextStyle(
-                                      color: _bibleTextSecondary,
-                                    ),
-                                    textAlign: TextAlign.center,
-                                  ),
-                                ),
-                              );
-                            }
-                            if (chapterCountSnapshot.connectionState !=
-                                ConnectionState.done) {
-                              return const Center(
-                                child: CircularProgressIndicator(),
-                              );
-                            }
-
-                            final count = chapterCountSnapshot.data ?? 0;
-                            if (count == 0) {
-                              return const Center(
-                                child: Text(
-                                  'No chapters available.',
-                                  style: TextStyle(color: _bibleTextSecondary),
-                                ),
-                              );
-                            }
-
-                            return _ChapterGrid(
-                              chapterCount: count,
-                              selectedChapter: selectedChapter.value,
-                              onSelected: (chapter) {
-                                Navigator.of(context).pop(
-                                  _PassageSelectionResult(
-                                    book: activeBook,
-                                    chapter: chapter,
-                                  ),
-                                );
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              SizedBox(height: bottomInset),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _BookGrid extends StatelessWidget {
-  const _BookGrid({
-    required this.books,
-    required this.activeBook,
-    required this.onSelected,
-  });
-
-  final List<BibleBook> books;
-  final BibleBook activeBook;
-  final ValueChanged<BibleBook> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    if (books.isEmpty) {
-      return const Center(child: Text('No books available.'));
-    }
-
-    return GridView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        childAspectRatio: 2.4,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-      ),
-      itemCount: books.length,
-      itemBuilder: (context, index) {
-        final book = books[index];
-        final isSelected = activeBook.number == book.number;
-        return OutlinedButton(
-          style: OutlinedButton.styleFrom(
-            backgroundColor: isSelected
-                ? const Color(0xFFB8C7DB)
-                : Colors.white.withValues(alpha: 0.08),
-            foregroundColor: isSelected
-                ? const Color(0xFF0E1A2B)
-                : _bibleTextPrimary,
-            side: BorderSide(
-              color: isSelected
-                  ? const Color(0xFFB8C7DB)
-                  : Colors.white.withValues(alpha: 0.14),
-            ),
-          ),
-          onPressed: () => onSelected(book),
-          child: Text(
-            book.name,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _ChapterGrid extends StatelessWidget {
-  const _ChapterGrid({
-    required this.chapterCount,
-    required this.selectedChapter,
-    required this.onSelected,
-  });
-
-  final int chapterCount;
-  final int selectedChapter;
-  final ValueChanged<int> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return GridView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 6,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-      ),
-      itemCount: chapterCount,
-      itemBuilder: (context, index) {
-        final chapter = index + 1;
-        final isSelected = selectedChapter == chapter;
-        return FilledButton.tonal(
-          style: FilledButton.styleFrom(
-            backgroundColor: isSelected
-                ? const Color(0xFFB8C7DB)
-                : Colors.white.withValues(alpha: 0.08),
-            foregroundColor: isSelected
-                ? const Color(0xFF0E1A2B)
-                : _bibleTextPrimary,
-          ),
-          onPressed: () => onSelected(chapter),
-          child: Text('$chapter'),
-        );
-      },
-    );
-  }
-}
-
-class _PassageSelectionResult {
-  const _PassageSelectionResult({required this.book, required this.chapter});
-
-  final BibleBook book;
-  final int chapter;
 }
 
 class _WheelNavigationResult {
@@ -2429,16 +1503,12 @@ class _ScrollWheelNavigationSheet extends StatefulWidget {
     required this.initialBookNumber,
     required this.initialChapter,
     required this.initialVerse,
-    required this.translation,
-    required this.bibleService,
   });
 
   final List<BibleBook> books;
   final int? initialBookNumber;
   final int initialChapter;
   final int? initialVerse;
-  final Translation translation;
-  final BibleService bibleService;
 
   @override
   State<_ScrollWheelNavigationSheet> createState() =>
@@ -2452,7 +1522,6 @@ class _ScrollWheelNavigationSheetState
   late int _selectedVerse;
   int _chapterCount = 1;
   int _verseCount = 1;
-  bool _isLoading = true;
 
   late FixedExtentScrollController _bookController;
   late FixedExtentScrollController _chapterController;
@@ -2477,7 +1546,7 @@ class _ScrollWheelNavigationSheetState
     );
     _chapterController = FixedExtentScrollController();
     _verseController = FixedExtentScrollController();
-    _loadCounts();
+    _updateWheels();
   }
 
   @override
@@ -2488,65 +1557,27 @@ class _ScrollWheelNavigationSheetState
     super.dispose();
   }
 
-  Future<void> _loadCounts() async {
-    setState(() => _isLoading = true);
-    final chapterCount = await widget.bibleService.getChapterCount(
-      _selectedBook.name,
-      widget.translation,
-    );
-    final normalizedChapter = chapterCount <= 0
-        ? 1
-        : _selectedChapter.clamp(1, chapterCount);
-    final verseCount = (await widget.bibleService.getChapter(
-      _selectedBook.name,
-      normalizedChapter,
-      widget.translation,
-    )).length;
-    final normalizedVerse = verseCount <= 0
-        ? 1
-        : _selectedVerse.clamp(1, verseCount);
-
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _chapterCount = chapterCount <= 0 ? 1 : chapterCount;
-      _verseCount = verseCount <= 0 ? 1 : verseCount;
-      _selectedChapter = normalizedChapter;
-      _selectedVerse = normalizedVerse;
-      _isLoading = false;
-    });
-
-    _jumpToControllers();
-  }
-
-  Future<void> _loadVerseCount() async {
-    setState(() => _isLoading = true);
-    final verseCount = (await widget.bibleService.getChapter(
-      _selectedBook.name,
-      _selectedChapter,
-      widget.translation,
-    )).length;
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _verseCount = verseCount <= 0 ? 1 : verseCount;
-      if (_selectedVerse > _verseCount) {
-        _selectedVerse = _verseCount;
+  void _updateWheels() {
+    // Counts are already in the offline Scripture index. Keep the selected
+    // columns in sync even during fast scrolling through several books.
+    _chapterCount = _count(_selectedBook.name);
+    _selectedChapter = _selectedChapter.clamp(1, _chapterCount);
+    _verseCount =
+        scriptureBooks[_selectedBook.name]?['limits']?[_selectedChapter - 1]
+            as int? ??
+        1;
+    _selectedVerse = _selectedVerse.clamp(1, _verseCount);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_chapterController.hasClients &&
+          _chapterController.selectedItem != _selectedChapter - 1) {
+        _chapterController.jumpToItem(_selectedChapter - 1);
       }
-      _isLoading = false;
+      if (_verseController.hasClients &&
+          _verseController.selectedItem != _selectedVerse - 1) {
+        _verseController.jumpToItem(_selectedVerse - 1);
+      }
     });
-    _jumpToControllers();
-  }
-
-  void _jumpToControllers() {
-    if (_chapterController.hasClients) {
-      _chapterController.jumpToItem(_selectedChapter - 1);
-    }
-    if (_verseController.hasClients) {
-      _verseController.jumpToItem(_selectedVerse - 1);
-    }
   }
 
   @override
@@ -2572,31 +1603,14 @@ class _ScrollWheelNavigationSheetState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Center(
-              child: Container(
-                width: 48,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.onSurfaceVariant.withValues(
-                    alpha: 0.35,
-                  ),
-                  borderRadius: BorderRadius.circular(999),
-                ),
+            if (mediaQuery.size.height > 480) ...[
+              Text(
+                'Scroll to a passage',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium,
               ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Wheel navigation',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Scroll to select book, chapter, and verse',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 16),
+              const SizedBox(height: 12),
+            ],
             Expanded(
               child: Row(
                 children: <Widget>[
@@ -2615,13 +1629,13 @@ class _ScrollWheelNavigationSheetState
                       selectedIndex: widget.books.indexWhere(
                         (book) => book.number == _selectedBook.number,
                       ),
-                      onSelected: (index) async {
+                      onSelected: (index) {
                         setState(() {
                           _selectedBook = widget.books[index];
                           _selectedChapter = 1;
                           _selectedVerse = 1;
                         });
-                        await _loadCounts();
+                        _updateWheels();
                       },
                     ),
                   ),
@@ -2636,12 +1650,12 @@ class _ScrollWheelNavigationSheetState
                         style: isSelected ? selectedTextStyle : textStyle,
                       ),
                       selectedIndex: _selectedChapter - 1,
-                      onSelected: (index) async {
+                      onSelected: (index) {
                         setState(() {
                           _selectedChapter = index + 1;
                           _selectedVerse = 1;
                         });
-                        await _loadVerseCount();
+                        _updateWheels();
                       },
                     ),
                   ),
@@ -2678,17 +1692,15 @@ class _ScrollWheelNavigationSheetState
                 const SizedBox(width: 12),
                 Expanded(
                   child: FilledButton(
-                    onPressed: _isLoading
-                        ? null
-                        : () {
-                            Navigator.of(context).pop(
-                              _WheelNavigationResult(
-                                book: _selectedBook,
-                                chapter: _selectedChapter,
-                                verse: _selectedVerse,
-                              ),
-                            );
-                          },
+                    onPressed: () {
+                      Navigator.of(context).pop(
+                        _WheelNavigationResult(
+                          book: _selectedBook,
+                          chapter: _selectedChapter,
+                          verse: _selectedVerse,
+                        ),
+                      );
+                    },
                     child: const Text('Go'),
                   ),
                 ),
@@ -2710,7 +1722,7 @@ class _ScrollWheelNavigationSheetState
     final clampedSelected = selectedIndex.clamp(0, itemCount - 1);
     return ListWheelScrollView.useDelegate(
       controller: controller,
-      itemExtent: 44,
+      itemExtent: MediaQuery.textScalerOf(context).scale(48),
       diameterRatio: 1.6,
       onSelectedItemChanged: onSelected,
       physics: const FixedExtentScrollPhysics(),
@@ -2724,26 +1736,6 @@ class _ScrollWheelNavigationSheetState
         },
       ),
     );
-  }
-}
-
-class _PassageLocation {
-  const _PassageLocation({
-    required this.bookNumber,
-    required this.chapter,
-  });
-
-  final int bookNumber;
-  final int chapter;
-
-  @override
-  int get hashCode => Object.hash(bookNumber, chapter);
-
-  @override
-  bool operator ==(Object other) {
-    return other is _PassageLocation &&
-        other.bookNumber == bookNumber &&
-        other.chapter == chapter;
   }
 }
 
@@ -2790,6 +1782,23 @@ class _BibleSearchDelegate extends SearchDelegate<BibleRef?> {
       );
     }
 
+    final passages = ScriptureReferenceParser.findInText(trimmedQuery);
+    if (passages.isNotEmpty &&
+        passages.first.start == 0 &&
+        passages.last.end == trimmedQuery.length) {
+      return ListView(
+        children: [
+          for (final match in passages)
+            Builder(
+              builder: (context) => ListTile(
+                leading: const Icon(Icons.menu_book_outlined),
+                title: Text(match.reference.displayText),
+                onTap: () => close(context, match.reference),
+              ),
+            ),
+        ],
+      );
+    }
     return FutureBuilder<List<VerseSearchHit>>(
       future: bibleService.search(trimmedQuery, translation),
       builder: (context, snapshot) {
@@ -2816,7 +1825,9 @@ class _BibleSearchDelegate extends SearchDelegate<BibleRef?> {
                 overflow: TextOverflow.ellipsis,
               ),
               onTap: () {
-                final reference = _parseReference(hit.reference);
+                final reference = ScriptureReferenceParser.parseReferenceList(
+                  hit.reference,
+                ).firstOrNull;
                 if (reference == null) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
@@ -2833,29 +1844,4 @@ class _BibleSearchDelegate extends SearchDelegate<BibleRef?> {
       },
     );
   }
-
-  BibleRef? _parseReference(String reference) {
-    final match = RegExp(r'^(.+)\s+(\d+):(\d+)$').firstMatch(reference.trim());
-    if (match == null) {
-      return null;
-    }
-
-    final book = match.group(1)!.trim();
-    final chapter = int.tryParse(match.group(2)!);
-    if (chapter == null) {
-      return null;
-    }
-
-    final verse = int.tryParse(match.group(3)!);
-    return BibleRef(
-      book: book,
-      chapter: chapter,
-      verseStart: verse,
-      verseEnd: verse,
-    );
-  }
 }
-
-enum ReadingFontStyle { serif, sans }
-
-int _tabIndexFor(int bookNumber) => bookNumber <= 39 ? 0 : 1;

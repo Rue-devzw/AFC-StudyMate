@@ -44,6 +44,8 @@ class VerseCard extends HookConsumerWidget {
             'book': ref.book,
             'chapter': ref.chapter.toString(),
             'translation': translation.name,
+            if (ref.verseEnd != null) 'endVerse': ref.verseEnd.toString(),
+            if (ref.chapterEnd != null) 'endChapter': ref.chapterEnd.toString(),
           };
           if (ref.verseStart != null) {
             queryParameters['verse'] = ref.verseStart.toString();

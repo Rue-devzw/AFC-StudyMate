@@ -8,6 +8,29 @@ final scheduleServiceProvider = Provider<ScheduleService>((ref) {
 });
 
 class ScheduleService {
+  // Search 120 (God's Love) and Answer 120 share Sunday 20 December.
+  // Calendar keys are the Monday of the study week. Use civil dates even
+  // when a transition into daylight saving time shortens the week.
+  static final DateTime cycleStart = DateTime.utc(2026, 12, 20).subtract(
+    const Duration(days: 6 + 119 * 7),
+  );
+
+  static Iterable<Map<String, dynamic>> numberedWeeks() sync* {
+    for (var n = 1; n <= 208; n++) {
+      final week = cycleStart
+          .add(Duration(days: 7 * (n - 1)))
+          .toIso8601String()
+          .substring(0, 10);
+      for (final track in [Track.search, Track.answer]) {
+        yield {
+          'series': track.name,
+          'study_date': week,
+          'lesson_id': track == Track.search ? 'lesson_$n' : 'answer_$n',
+        };
+      }
+    }
+  }
+
   DateTime get today => DateTime.now();
 
   int get currentSundayWeekIndex => weekIndexForTrack(Track.beginners);
@@ -46,9 +69,7 @@ class ScheduleService {
       case Track.answer:
       case Track.search:
       case Track.primaryPals:
-        // Anchored so the current Sunday School cycle aligns with lesson 81
-        // for Answer/Search and 19c for Primary Pals on March 20, 2026.
-        return _weekIndexFromAnchor(DateTime(2024, 9, 2), date);
+        return _weekIndexFromAnchor(cycleStart, date);
       default:
         final anchor = DateTime(date.year);
         return _weekIndexFromAnchor(anchor, date);
@@ -64,7 +85,7 @@ class ScheduleService {
   }
 
   DateTime _startOfWeek(DateTime date) {
-    final normalized = DateTime(date.year, date.month, date.day);
+    final normalized = DateTime.utc(date.year, date.month, date.day);
     final daysFromMonday = (normalized.weekday + 6) % DateTime.daysPerWeek;
     return normalized.subtract(Duration(days: daysFromMonday));
   }

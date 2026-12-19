@@ -1,8 +1,10 @@
 # AFM SEAR StudyMate
 
-AFM SEAR StudyMate is an offline-first Flutter application designed to support Apostolic Faith Church Sunday School learners across Beginners, Primary Pals, Answer, Search, Discovery, and Daybreak tracks. The app bundles curriculum content and Scripture locally, providing a gentle British English interface with accessible, large-tap experiences.
+AFM SEAR StudyMate is an offline-first Flutter application designed to support Apostolic Faith Mission of Portland Oregon (Southern & Eastern Africa) learners across Beginners, Primary Pals, Answer, Search, Discovery, and Daybreak tracks. The app bundles curriculum content and Scripture locally, providing a gentle British English interface with accessible, large-tap experiences.
 
-The current production scope is mobile-first: Android and iPhone.
+The system includes the Flutter Android/iPhone app, a React browser study and staff workspace, and Supabase migrations. See [system setup and migration](docs/system-migration.md) for local preview, backend configuration, privacy behaviour, and current delivery boundaries.
+
+[Reader and settings assessment](docs/study-reader-review.md) · [Today](docs/previews/studymate-today.png) · [Settings](docs/previews/studymate-settings.png) · [Passage preview](docs/previews/studymate-passage.png)
 
 ## Getting started
 
@@ -25,7 +27,7 @@ The current production scope is mobile-first: Android and iPhone.
 
 ## Google account and cloud setup
 
-StudyMate now stores user-owned backups in the signed-in user's Google Drive app data folder rather than in Firestore or Firebase Storage.
+Legacy mobile backup stores user-owned backups in the signed-in user's Google Drive app data folder rather than in Firestore or Firebase Storage.
 
 Current cloud-related expectations:
 
@@ -38,11 +40,15 @@ For Android and iPhone, keep platform configuration files (`google-services.json
 
 ## Testing
 
-Run all automated checks:
+Prepare the shared corpus before running the mobile and browser audits.
 
 ```sh
+npm ci --prefix browser
+python3 scripts/export_browser_catalog.py
 flutter analyze
 flutter test
+npm test --prefix browser
+npm run build --prefix browser
 ```
 
 Golden tests use `golden_toolkit` and render a single lesson screen snapshot; CI is configured to execute them headlessly.

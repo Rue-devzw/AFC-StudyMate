@@ -1,5 +1,5 @@
 import 'package:afc_studymate/data/models/enums.dart';
-import 'package:afc_studymate/data/services/app_bootstrap_service.dart';
+import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/features/bible/bible_screen.dart';
 import 'package:afc_studymate/features/daybreak/daybreak_screen.dart';
 import 'package:afc_studymate/features/discovery/discovery_archive_screen.dart';
@@ -7,13 +7,17 @@ import 'package:afc_studymate/features/discovery/discovery_screen.dart';
 import 'package:afc_studymate/features/home/home_shell.dart';
 import 'package:afc_studymate/features/journal/journal_screen.dart';
 import 'package:afc_studymate/features/memory_verse/memory_verse_screen.dart';
+import 'package:afc_studymate/features/onboarding/onboarding_providers.dart';
 import 'package:afc_studymate/features/onboarding/onboarding_screen.dart';
+import 'package:afc_studymate/features/profile/church_directory_screen.dart';
+import 'package:afc_studymate/features/profile/device_profiles_screen.dart';
 import 'package:afc_studymate/features/profile/profile_screen.dart';
 import 'package:afc_studymate/features/settings/settings_screen.dart';
 import 'package:afc_studymate/features/sunday_school/all_lessons/sunday_school_all_lessons_screen.dart';
 import 'package:afc_studymate/features/sunday_school/all_lessons/sunday_school_lesson_detail_screen.dart';
-import 'package:afc_studymate/features/sunday_school/class_roster_screen.dart';
 import 'package:afc_studymate/features/sunday_school/search/lesson_search_screen.dart';
+import 'package:afc_studymate/features/sunday_school/study_downloads_screen.dart';
+import 'package:afc_studymate/features/sunday_school/study_library_screen.dart';
 import 'package:afc_studymate/features/sunday_school/sunday_school_screen.dart';
 import 'package:afc_studymate/features/sunday_school/teacher_guides_screen.dart';
 import 'package:afc_studymate/features/today/today_screen.dart';
@@ -25,12 +29,52 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 final rootNavigatorKey = GlobalKey<NavigatorState>();
 
 final appRouterProvider = Provider<GoRouter>((ref) {
-  final isFirstRun = ref.read(appBootstrapServiceProvider).isFirstRun;
+  final routerRefreshNotifier = _RouterRefreshNotifier();
+  ref.listen<bool>(onboardingCompletedProvider, (previous, next) {
+    routerRefreshNotifier.refresh();
+  });
 
-  return GoRouter(
+  final router = GoRouter(
     navigatorKey: rootNavigatorKey,
-    initialLocation: isFirstRun ? '/onboarding' : '/home/today',
+    initialLocation: ref.read(onboardingCompletedProvider)
+        ? '/home/today'
+        : '/onboarding',
+    refreshListenable: routerRefreshNotifier,
+    redirect: (context, state) {
+      final isOnboardingComplete = ref.read(onboardingCompletedProvider);
+      final isOnboardingRoute = state.matchedLocation == '/onboarding';
+
+      if (!isOnboardingComplete) {
+        return isOnboardingRoute ? null : '/onboarding';
+      }
+
+      if (isOnboardingRoute) {
+        return '/home/today';
+      }
+
+      return null;
+    },
     routes: <RouteBase>[
+      GoRoute(
+        path: '/study-downloads',
+        builder: (context, state) => const StudyDownloadsScreen(),
+      ),
+      GoRoute(
+        path: '/study-library',
+        builder: (context, state) => const StudyLibraryScreen(),
+      ),
+      GoRoute(
+        path: '/catch-up',
+        builder: (context, state) => const StudyLibraryScreen(catchUp: true),
+      ),
+      GoRoute(
+        path: '/churches',
+        builder: (context, state) => const ChurchDirectoryScreen(),
+      ),
+      GoRoute(
+        path: '/profiles',
+        builder: (context, state) => const DeviceProfilesScreen(),
+      ),
       GoRoute(
         path: '/onboarding',
         name: OnboardingScreen.routeName,
@@ -74,6 +118,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   ),
                   GoRoute(
                     path: 'lessons/:lessonId',
+                    parentNavigatorKey: rootNavigatorKey,
                     name: SundaySchoolLessonDetailScreen.routeName,
                     builder: (context, state) {
                       final lessonId = state.pathParameters['lessonId'];
@@ -85,6 +130,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   ),
                   GoRoute(
                     path: 'teacher-guides',
+                    parentNavigatorKey: rootNavigatorKey,
                     name: TeacherGuidesScreen.routeName,
                     builder: (context, state) => const TeacherGuidesScreen(),
                   ),
@@ -126,9 +172,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   }
                   return FadeTransitionPage(
                     child: BibleScreen(
+                      key: ValueKey(state.uri.toString()),
                       initialBook: params['book'],
                       initialChapter: chapter,
                       highlightVerse: verse,
+                      highlightEnd: int.tryParse(params['endVerse'] ?? ''),
+                      highlightChapterEnd: int.tryParse(
+                        params['endChapter'] ?? '',
+                      ),
                       initialTranslation: translation,
                     ),
                   );
@@ -139,10 +190,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(
             routes: <RouteBase>[
               GoRoute(
-                path: '/home/profile',
-                name: ProfileScreen.routeName,
+                path: '/home/settings',
+                name: SettingsScreen.routeName,
                 pageBuilder: (context, state) =>
-                    FadeTransitionPage(child: const ProfileScreen()),
+                    FadeTransitionPage(child: const SettingsScreen()),
               ),
             ],
           ),
@@ -150,8 +201,25 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/settings',
-        name: SettingsScreen.routeName,
-        builder: (context, state) => const SettingsScreen(),
+        redirect: (_, _) => '/home/settings',
+      ),
+      GoRoute(
+        path: '/home/profile',
+        name: ProfileScreen.routeName,
+        builder: (context, state) => const ProfileScreen(),
+      ),
+      for (final section in SettingsSection.values)
+        GoRoute(
+          path: '/settings/${section.name}',
+          builder: (context, state) => SettingsDetail(section: section),
+        ),
+      GoRoute(
+        path: '/settings/reader',
+        builder: (context, state) => const SeriesSettings(reader: true),
+      ),
+      GoRoute(
+        path: '/settings/series',
+        builder: (context, state) => const SeriesSettings(),
       ),
       GoRoute(
         path: '/daybreak/:date',
@@ -193,19 +261,25 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final initialPage = int.tryParse(pageStr ?? '');
           return PdfViewerScreen(
             pdfPath: pdfPath,
+            lesson: state.extra is Lesson ? state.extra! as Lesson : null,
             title: title,
             initialPage: initialPage,
           );
         },
       ),
-      GoRoute(
-        path: '/class-roster',
-        name: ClassRosterScreen.routeName,
-        builder: (context, state) => const ClassRosterScreen(),
-      ),
     ],
   );
+
+  ref.onDispose(() {
+    router.dispose();
+    routerRefreshNotifier.dispose();
+  });
+  return router;
 });
+
+class _RouterRefreshNotifier extends ChangeNotifier {
+  void refresh() => notifyListeners();
+}
 
 class FadeTransitionPage extends CustomTransitionPage<void> {
   FadeTransitionPage({required super.child})

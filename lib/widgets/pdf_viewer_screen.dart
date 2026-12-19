@@ -1,12 +1,194 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:afc_studymate/data/drift/app_database.dart';
+import 'package:afc_studymate/data/models/bible_ref.dart';
+import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/data/services/asset_pack_service.dart';
+import 'package:afc_studymate/data/services/pdf_text_layer.dart';
+import 'package:afc_studymate/data/services/system_cloud_service.dart';
+import 'package:afc_studymate/utils/scripture_reference_parser.dart';
+import 'package:afc_studymate/widgets/lesson_content.dart';
+import 'package:afc_studymate/widgets/linked_verse.dart';
+import 'package:afc_studymate/widgets/tts_play_button.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, rootBundle;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:http/http.dart' as http;
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart'
+    show PdfDocument, PdfTextExtractor;
 import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
+
+/// Resolve a tap in PDF points to the same passage as the reading view.
+/// Character bounds distinguish adjacent verses such as Luke 2:21,26-32.
+BibleRef? guidePassageAt(
+  PdfDocument document,
+  int page,
+  Offset point, {
+  BibleRef? reading,
+}) {
+  final lines = PdfTextExtractor(document).extractTextLines(
+    startPageIndex: page - 1,
+    endPageIndex: page - 1,
+  );
+  final text = StringBuffer();
+  int? offset;
+  var best = double.infinity;
+  for (final line in lines) {
+    if (line.bounds.inflate(3).contains(point)) {
+      var start = 0;
+      for (final word in line.wordCollection) {
+        for (final glyph in word.glyphs) {
+          final index = line.text.indexOf(glyph.text, start);
+          if (index < 0) continue;
+          start = index + glyph.text.length;
+          if (glyph.text.trim().isEmpty ||
+              !glyph.bounds.inflate(2).contains(point)) {
+            continue;
+          }
+          final distance = (glyph.bounds.center - point).distanceSquared;
+          if (distance < best) {
+            best = distance;
+            offset = text.length + index;
+          }
+        }
+      }
+    }
+    text.writeln(line.text);
+  }
+  if (offset == null) return null;
+  for (final match in ScriptureReferenceParser.findInText(
+    text.toString(),
+    context: reading,
+  )) {
+    if (offset >= match.start && offset < match.end) return match.reference;
+  }
+  return null;
+}
+
+/// Turn the guide's printed columns into readable paragraphs. Preserve
+/// Scripture references split across lines and remove running page numbers.
+String guideReadingText(PdfDocument document, int page) {
+  final extracted = PdfTextExtractor(document)
+      .extractTextLines(startPageIndex: page - 1, endPageIndex: page - 1)
+      .map((line) => line.text.trim())
+      .join('\n')
+      .replaceAll('\u0097', '—')
+      .replaceAll('\u0091', '‘')
+      .replaceAll('\u0092', '’')
+      .replaceAllMapped(
+        RegExp(r'([a-zA-Z])’\s+(s|t|d|ll|re|ve)\b'),
+        (m) => '${m[1]}’${m[2]}',
+      )
+      .replaceAllMapped(
+        RegExp(r'(ANSWER|SEARCH)\s+TITLE\s*:\s*'),
+        (m) => '${m[1]} TITLE\n',
+      )
+      .replaceAll(RegExp(r'\r\n?'), '\n')
+      .replaceAll(RegExp(r'-\s*\n\s*(?=[a-z])'), '')
+      .replaceAll(RegExp(r'^\s*(\d{1,3})\s+\1\s*\n'), '')
+      .replaceAll(' ó ', ' — ')
+      .replaceAllMapped(RegExp(r'([a-z])í([st])\b'), (m) => '${m[1]}’${m[2]}')
+      .replaceAllMapped(
+        RegExp(
+          r'\b(KEY VERSE FOR (?:SEARCH|ANSWER)|TEXT|SUPPLEMENTAL SCRIPTURES|OBJECTIVE|REFERENCE INFORMATION|YOUR OPENER|QUESTIONS|CONCLUSION|BACKGROUND)\b',
+        ),
+        (m) => '\n${m[0]}\n',
+      );
+  final parts = <String>[];
+  var afterTitle = false;
+  for (final line
+      in extracted
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)) {
+    final title = RegExp(
+      r'^(?:[A-Z][A-Z &/’():-]{2,}|Lesson \d+[a-z]?)$',
+    ).hasMatch(line);
+    if (parts.isEmpty ||
+        title ||
+        afterTitle ||
+        RegExp(r'^\d+[.)] ').hasMatch(line) ||
+        RegExp(r'[.?!]$').hasMatch(parts.last)) {
+      parts.add(line);
+    } else {
+      parts.last = '${parts.last} $line';
+    }
+    afterTitle = title;
+  }
+  return parts.join('\n\n');
+}
+
+/// Kept separate from the original guide and scoped to the profile and lesson.
+class DocumentStudy {
+  DocumentStudy(this.page);
+
+  factory DocumentStudy.read(String? raw, int first) {
+    if (raw != null) {
+      try {
+        final row = jsonDecode(raw) as Map<String, dynamic>;
+        final data = DocumentStudy(row['page'] as int);
+        data.bookmarks.addAll((row['bookmarks'] as List).cast<int>());
+        for (final e in (row['notes'] as Map<String, dynamic>).entries) {
+          data.notes[int.parse(e.key)] = e.value as String;
+        }
+        for (final e in (row['excerpts'] as Map<String, dynamic>).entries) {
+          data.excerpts[int.parse(e.key)] = (e.value as List)
+              .cast<String>()
+              .toList();
+        }
+        for (final e
+            in (row['regions'] as List? ?? <dynamic>[])
+                .cast<Map<String, dynamic>>()) {
+          final page = e['page'] as int;
+          final text = e['text'] as String;
+          final boxes = (e['boxes'] as List).cast<List<dynamic>>();
+          data.regions[(page, text)] = [
+            for (final r in boxes)
+              Rect.fromLTRB(
+                (r[0] as num).toDouble(),
+                (r[1] as num).toDouble(),
+                (r[2] as num).toDouble(),
+                (r[3] as num).toDouble(),
+              ),
+          ];
+        }
+        return data;
+      } catch (_) {
+        /* Open at the lesson start if saved state is unreadable. */
+      }
+    }
+    return DocumentStudy(first);
+  }
+  int page;
+  final bookmarks = <int>{};
+  final notes = <int, String>{};
+  final regions = <(int, String), List<Rect>>{};
+  final excerpts = <int, List<String>>{};
+  List<int> get savedPages =>
+      {...bookmarks, ...notes.keys, ...excerpts.keys}.toList()..sort();
+  String encode() => jsonEncode({
+    'page': page,
+    'regions': [
+      for (final entry in regions.entries)
+        {
+          'page': entry.key.$1,
+          'text': entry.key.$2,
+          'boxes': [
+            for (final r in entry.value) [r.left, r.top, r.right, r.bottom],
+          ],
+        },
+    ],
+    'bookmarks': bookmarks.toList(),
+    'notes': notes.map((k, v) => MapEntry('$k', v)),
+    'excerpts': excerpts.map((k, v) => MapEntry('$k', v)),
+  });
+}
 
 class PdfViewerScreen extends ConsumerStatefulWidget {
   const PdfViewerScreen({
@@ -14,741 +196,1004 @@ class PdfViewerScreen extends ConsumerStatefulWidget {
     super.key,
     this.title,
     this.initialPage,
+    this.lesson,
   });
-
   final String pdfPath;
   final String? title;
   final int? initialPage;
-
+  final Lesson? lesson;
   static const String routeName = 'pdfViewer';
-
   @override
   ConsumerState<PdfViewerScreen> createState() => _PdfViewerScreenState();
 }
 
 class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
-  final PdfViewerController _pdfViewerController = PdfViewerController();
-  bool _loading = true;
-  String? _resolvedPdfPath;
-  String? _assetPdfPath;
-  int _currentPage = 1;
-  int _pageCount = 0;
-  double _zoomLevel = 1;
-  PdfPageLayoutMode _pageLayoutMode = PdfPageLayoutMode.continuous;
+  final _viewerKey = GlobalKey<SfPdfViewerState>();
+  final _highlights = <(int, String), HighlightAnnotation>{};
+  final _pdf = PdfViewerController();
+  final _query = TextEditingController();
+  PdfTextSearchResult? _hits;
+  PdfDocument? _document;
+  SharedPreferences? _prefs;
+  Uint8List? _bytes;
+  int _sourceLength = 0;
+  Set<int> _scannedPages = const {};
+  late final String _key;
+  late DocumentStudy _study;
+  int _total = 0;
+  double _zoom = 1;
+  bool _focus = false;
+  bool _single = false;
+  bool _failed = false;
+  bool _finding = false;
+  String _selection = '';
+  int get _start => widget.initialPage ?? 1;
+  int get _page => _study.page;
+  bool get _ready => _total > 0 && !_failed;
+  int _selectionPage = 1;
 
   @override
   void initState() {
     super.initState();
-    _currentPage = widget.initialPage ?? 1;
-    _resolvePdfPath();
-  }
-
-  Future<void> _resolvePdfPath() async {
-    final existingFile = File(widget.pdfPath);
-    if (existingFile.existsSync()) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _loading = false;
-        _resolvedPdfPath = existingFile.path;
-      });
-      return;
-    }
-
-    final assetPackService = ref.read(assetPackServiceProvider);
-    var resolved = await assetPackService.resolveFilePath(widget.pdfPath);
-    if (resolved == null) {
-      await assetPackService.prepare(
-        includeLogicalAssetPaths: {widget.pdfPath},
-      );
-      resolved = await assetPackService.resolveFilePath(widget.pdfPath);
-    }
-    if (resolved == null) {
-      for (final candidate in _assetPathCandidates(widget.pdfPath)) {
-        try {
-          await rootBundle.load(candidate);
-          if (!mounted) {
-            return;
-          }
-          setState(() {
-            _loading = false;
-            _assetPdfPath = candidate;
-          });
-          return;
-        } catch (_) {
-          // Try the next asset key candidate.
-        }
-      }
-    }
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _loading = false;
-      _resolvedPdfPath = resolved;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      backgroundColor: theme.colorScheme.surface,
-      appBar: AppBar(
-        backgroundColor: theme.colorScheme.surface,
-        surfaceTintColor: Colors.transparent,
-        titleSpacing: 20,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Study Reader',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-                letterSpacing: 0.3,
-              ),
-            ),
-            Text(
-              widget.title ?? 'Reader',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
-        actions: [
-          IconButton.filledTonal(
-            icon: const Icon(Icons.share),
-            tooltip: 'Share PDF',
-            onPressed: _sharePdf,
-          ),
-          const SizedBox(width: 8),
-          IconButton.filledTonal(
-            icon: const Icon(Icons.find_in_page_outlined),
-            tooltip: 'Go to page',
-            onPressed: _loading ? null : _promptForPageNumber,
-          ),
-          const SizedBox(width: 8),
-          IconButton.filledTonal(
-            icon: Icon(
-              _isSinglePageMode ? Icons.view_stream : Icons.chrome_reader_mode,
-            ),
-            tooltip: _isSinglePageMode
-                ? 'Use scrolling view'
-                : 'Use one-page view',
-            onPressed: _loading ? null : _toggleReadingMode,
-          ),
-          const SizedBox(width: 16),
-        ],
-      ),
-      body: _buildReaderBody(context),
-      bottomNavigationBar: _loading ? null : _buildReaderControls(context),
-    );
-  }
-
-  Widget _buildReaderBody(BuildContext context) {
-    final theme = Theme.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            theme.colorScheme.surface,
-            theme.colorScheme.surfaceContainerLowest,
-          ],
-        ),
-      ),
-      child: SafeArea(
-        top: false,
-        bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Column(
-            children: [
-              _buildReaderSummary(context),
-              const SizedBox(height: 14),
-              Expanded(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surface,
-                    borderRadius: BorderRadius.circular(28),
-                    border: Border.all(
-                      color: theme.colorScheme.outlineVariant.withValues(
-                        alpha: 0.35,
-                      ),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 28,
-                        offset: const Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(28),
-                    child: _buildViewer(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildReaderSummary(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.28),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            widget.title ?? _fallbackDocumentTitle,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-              height: 1.15,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _InfoChip(
-                icon: Icons.menu_book_outlined,
-                label: _pageCount > 0
-                    ? 'Page $_currentPage of $_pageCount'
-                    : 'Preparing document',
-                onTap: _pageCount > 0 ? _promptForPageNumber : null,
-              ),
-              _InfoChip(
-                icon: Icons.zoom_in,
-                label: '${(_zoomLevel * 100).round()}% zoom',
-              ),
-              _InfoChip(
-                icon: _isSinglePageMode
-                    ? Icons.chrome_reader_mode
-                    : Icons.view_stream,
-                label: _isSinglePageMode ? 'One-page mode' : 'Scroll mode',
-                onTap: _toggleReadingMode,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildViewer() {
-    if (_loading) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (_resolvedPdfPath == null) {
-      if (_assetPdfPath != null) {
-        return _buildPdfAssetViewer(_assetPdfPath!);
-      }
-      return const Center(
-        child: Text(
-          'This PDF is not available yet. Retry startup and try again.',
-        ),
-      );
-    }
-    return _buildPdfFileViewer(File(_resolvedPdfPath!));
-  }
-
-  Widget _buildPdfAssetViewer(String assetPath) {
-    return SfPdfViewer.asset(
-      assetPath,
-      initialZoomLevel: _zoomLevel,
-      controller: _pdfViewerController,
-      canShowPaginationDialog: false,
-      canShowScrollHead: false,
-      pageLayoutMode: _pageLayoutMode,
-      scrollDirection: _scrollDirection,
-      onDocumentLoaded: _handleDocumentLoaded,
-      onPageChanged: _handlePageChanged,
-      onZoomLevelChanged: _handleZoomChanged,
-    );
-  }
-
-  Widget _buildPdfFileViewer(File file) {
-    return SfPdfViewer.file(
-      file,
-      initialZoomLevel: _zoomLevel,
-      controller: _pdfViewerController,
-      canShowPaginationDialog: false,
-      canShowScrollHead: false,
-      pageLayoutMode: _pageLayoutMode,
-      scrollDirection: _scrollDirection,
-      onDocumentLoaded: _handleDocumentLoaded,
-      onPageChanged: _handlePageChanged,
-      onZoomLevelChanged: _handleZoomChanged,
-    );
-  }
-
-  Widget _buildReaderControls(BuildContext context) {
-    final theme = Theme.of(context);
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surface.withValues(alpha: 0.96),
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(
-              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.26),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.08),
-                blurRadius: 24,
-                offset: const Offset(0, 10),
-              ),
-            ],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Reader Controls',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      _buildControlButton(
-                        icon: Icons.chevron_left,
-                        label: 'Previous',
-                        onPressed: _currentPage > 1 ? _goToPreviousPage : null,
-                        emphasized: true,
-                      ),
-                      const SizedBox(width: 10),
-                      _buildControlButton(
-                        icon: Icons.chevron_right,
-                        label: 'Next',
-                        onPressed: (_pageCount > 0 && _currentPage < _pageCount)
-                            ? _goToNextPage
-                            : null,
-                        emphasized: true,
-                      ),
-                      const SizedBox(width: 10),
-                      _buildControlButton(
-                        icon: Icons.find_in_page_outlined,
-                        label: 'Go to page',
-                        onPressed: _pageCount > 0 ? _promptForPageNumber : null,
-                      ),
-                      const SizedBox(width: 10),
-                      _buildControlButton(
-                        icon: Icons.zoom_out,
-                        label: 'Smaller',
-                        onPressed: _isDocumentReady ? _zoomOut : null,
-                      ),
-                      const SizedBox(width: 10),
-                      _buildControlButton(
-                        icon: Icons.zoom_in,
-                        label: 'Bigger',
-                        onPressed: _isDocumentReady ? _zoomIn : null,
-                      ),
-                      const SizedBox(width: 10),
-                      _buildControlButton(
-                        icon: Icons.center_focus_strong,
-                        label: 'Reset zoom',
-                        onPressed: _isDocumentReady ? _resetZoom : null,
-                      ),
-                      if (widget.initialPage != null) ...[
-                        const SizedBox(width: 10),
-                        _buildControlButton(
-                          icon: Icons.flag_outlined,
-                          label: 'Lesson start',
-                          onPressed: _goToLessonStart,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildControlButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback? onPressed,
-    bool emphasized = false,
-  }) {
-    return Semantics(
-      button: true,
-      enabled: onPressed != null,
-      label: label,
-      child: emphasized
-          ? FilledButton.icon(
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 16,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
-                ),
-              ),
-              onPressed: onPressed,
-              icon: Icon(icon),
-              label: Text(label),
-            )
-          : FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 16,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
-                ),
-              ),
-              onPressed: onPressed,
-              icon: Icon(icon),
-              label: Text(label),
-            ),
-    );
-  }
-
-  Future<void> _promptForPageNumber() async {
-    if (_pageCount <= 0) {
-      return;
-    }
-
-    final page = await showDialog<int>(
-      context: context,
-      builder: (context) => _PageNumberDialog(
-        currentPage: _currentPage,
-        pageCount: _pageCount,
-      ),
-    );
-
-    if (page == null) {
-      return;
-    }
-    if (page < 1 || page > _pageCount) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Choose a page between 1 and $_pageCount.')),
-      );
-      return;
-    }
-
-    _pdfViewerController.jumpToPage(page);
-  }
-
-  void _handleDocumentLoaded(PdfDocumentLoadedDetails details) {
-    final pageCount = details.document.pages.count;
-    final initialPage = widget.initialPage == null
-        ? _currentPage.clamp(1, pageCount)
-        : widget.initialPage!.clamp(1, pageCount);
-
-    setState(() {
-      _pageCount = pageCount;
-      _currentPage = initialPage;
-      _zoomLevel = _pdfViewerController.zoomLevel;
-    });
-
-    if (widget.initialPage != null) {
-      _pdfViewerController.jumpToPage(initialPage);
-    }
-    _applyAccessibilityDefaults();
-  }
-
-  void _handlePageChanged(PdfPageChangedDetails details) {
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _currentPage = details.newPageNumber;
-    });
-  }
-
-  void _handleZoomChanged(PdfZoomDetails details) {
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _zoomLevel = details.newZoomLevel;
-    });
-  }
-
-  void _applyAccessibilityDefaults() {
-    final mediaQuery = MediaQuery.maybeOf(context);
-    if (mediaQuery == null) {
-      return;
-    }
-
-    final prefersLargerView =
-        mediaQuery.accessibleNavigation ||
-        mediaQuery.highContrast ||
-        mediaQuery.textScaler.scale(1) > 1.15;
-    if (prefersLargerView && _zoomLevel < 1.5) {
-      _setZoom(1.5);
-    }
-  }
-
-  void _goToPreviousPage() {
-    _pdfViewerController.previousPage();
-  }
-
-  void _goToNextPage() {
-    _pdfViewerController.nextPage();
-  }
-
-  void _goToLessonStart() {
-    final initialPage = widget.initialPage;
-    if (initialPage == null) {
-      return;
-    }
-    _pdfViewerController.jumpToPage(initialPage);
-  }
-
-  void _zoomIn() {
-    _setZoom(_zoomLevel + 0.25);
-  }
-
-  void _zoomOut() {
-    _setZoom(_zoomLevel - 0.25);
-  }
-
-  void _resetZoom() {
-    _setZoom(1);
-  }
-
-  void _setZoom(double value) {
-    final clamped = value.clamp(1.0, 3.0);
-    if (clamped == _zoomLevel) {
-      return;
-    }
-
-    if (!_isDocumentReady) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _zoomLevel = clamped;
-      });
-      return;
-    }
-
-    _pdfViewerController.zoomLevel = clamped;
-  }
-
-  void _toggleReadingMode() {
-    setState(() {
-      _pageLayoutMode = _isSinglePageMode
-          ? PdfPageLayoutMode.continuous
-          : PdfPageLayoutMode.single;
-    });
-  }
-
-  Future<void> _sharePdf() async {
-    try {
-      if (_resolvedPdfPath == null) {
-        if (_assetPdfPath != null) {
-          final bytes = await rootBundle.load(_assetPdfPath!);
-          final directory = await getTemporaryDirectory();
-          final fileName = widget.pdfPath.split('/').last;
-          final file = File('${directory.path}/$fileName');
-          await file.writeAsBytes(
-            bytes.buffer.asUint8List(
-              bytes.offsetInBytes,
-              bytes.lengthInBytes,
-            ),
-          );
-          await Share.shareXFiles(
-            [XFile(file.path)],
-            text: widget.title ?? 'StudyMate PDF',
-          );
-          return;
-        }
-        if (!mounted) {
-          return;
-        }
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('PDF file is not ready yet.')),
-        );
-        return;
-      }
-      final directory = await getTemporaryDirectory();
-      final fileName = widget.pdfPath.split('/').last;
-      final file = File('${directory.path}/$fileName');
-      await File(_resolvedPdfPath!).copy(file.path);
-      await Share.shareXFiles(
-        [XFile(file.path)],
-        text: widget.title ?? 'StudyMate PDF',
-      );
-    } catch (_) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Unable to share this PDF right now.')),
-      );
-    }
-  }
-
-  Iterable<String> _assetPathCandidates(String path) sync* {
-    yield path;
-
-    final encodedSpaces = path.replaceAll(' ', '%20');
-    if (encodedSpaces != path) {
-      yield encodedSpaces;
-    }
-
-    final fullyEncoded = Uri.encodeFull(path).replaceAll('%27', "'");
-    if (fullyEncoded != path && fullyEncoded != encodedSpaces) {
-      yield fullyEncoded;
-    }
-  }
-
-  bool get _isSinglePageMode => _pageLayoutMode == PdfPageLayoutMode.single;
-
-  bool get _isDocumentReady => _pageCount > 0;
-
-  PdfScrollDirection get _scrollDirection => _isSinglePageMode
-      ? PdfScrollDirection.horizontal
-      : PdfScrollDirection.vertical;
-
-  String get _fallbackDocumentTitle => widget.pdfPath.split('/').last;
-}
-
-class _InfoChip extends StatelessWidget {
-  const _InfoChip({
-    required this.icon,
-    required this.label,
-    this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Semantics(
-      button: onTap != null,
-      label: label,
-      child: InputChip(
-        backgroundColor: theme.colorScheme.surface,
-        side: BorderSide(
-          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.28),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        avatar: Icon(
-          icon,
-          size: 18,
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
-        label: Text(label),
-        onPressed: onTap,
-      ),
-    );
-  }
-}
-
-class _PageNumberDialog extends StatefulWidget {
-  const _PageNumberDialog({
-    required this.currentPage,
-    required this.pageCount,
-  });
-
-  final int currentPage;
-  final int pageCount;
-
-  @override
-  State<_PageNumberDialog> createState() => _PageNumberDialogState();
-}
-
-class _PageNumberDialogState extends State<_PageNumberDialog> {
-  late final TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: '${widget.currentPage}');
+    final profile = ref.read(appDatabaseProvider).activeProfileId;
+    _key = 'document:$profile:${widget.lesson?.id}:${widget.pdfPath}:$_start';
+    _study = DocumentStudy(_start);
+    unawaited(_load());
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _query.dispose();
+    _hits?.removeListener(_refresh);
+    _pdf.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Go To Page'),
-      scrollable: true,
-      content: SingleChildScrollView(
+  Future<Uint8List> _readFile() async {
+    final path = widget.pdfPath;
+    if (path.startsWith('/catalog/')) {
+      final cached = await ref
+          .read(appDatabaseProvider)
+          .getSetting('offline-file:$path');
+      if (cached != null && await File(cached).exists()) {
+        return File(cached).readAsBytes();
+      }
+      final url = Uri.parse(studyMateWebUrl);
+      final target = url.resolve(path);
+      if (target.origin != url.origin || !target.path.startsWith('/catalog/')) {
+        throw const FormatException();
+      }
+      final res = await http.get(target).timeout(const Duration(seconds: 40));
+      if (res.statusCode != 200) throw const FormatException();
+      return res.bodyBytes;
+    }
+    final pack = ref.read(assetPackServiceProvider);
+    if (await File(path).exists()) return File(path).readAsBytes();
+    var file = await pack.resolveFilePath(path);
+    if (file == null) {
+      await pack.prepare(includeLogicalAssetPaths: {path});
+      file = await pack.resolveFilePath(path);
+    }
+    if (file != null) return File(file).readAsBytes();
+    for (final candidate in {
+      path,
+      path.replaceAll(' ', '%20'),
+      Uri.encodeFull(path).replaceAll('%27', "'"),
+    }) {
+      try {
+        return (await rootBundle.load(candidate)).buffer.asUint8List();
+      } catch (_) {
+        /* Try each supported bundle path. */
+      }
+    }
+    throw const FormatException();
+  }
+
+  Future<void> _load() async {
+    try {
+      _prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      _study = DocumentStudy.read(_prefs?.getString(_key), _start);
+      final bytes = await _readFile();
+      if (!mounted) return;
+      final layer = await PdfTextLayer.open(bytes);
+      if (!mounted) return;
+      setState(() {
+        _sourceLength = bytes.length;
+        _scannedPages = layer.scannedPages;
+        _bytes = layer.bytes;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  void _notify(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _persist() async {
+    try {
+      if (!await _prefs!.setString(_key, _study.encode())) {
+        _notify('Changes could not be saved.');
+      }
+    } catch (_) {
+      _notify('Changes could not be saved.');
+    }
+  }
+
+  void _change(VoidCallback update) {
+    setState(update);
+    unawaited(_persist());
+  }
+
+  void _go(int n) {
+    if (!_ready || n < 1 || n > _total) return;
+    _pdf.clearSelection();
+    _pdf.jumpToPage(n);
+  }
+
+  void _adjust(double level) {
+    _pdf.zoomLevel = level.clamp(1.0, 5.0);
+  }
+
+  String _pageText() {
+    final document = _document;
+    if (document == null) return '';
+    try {
+      return guideReadingText(document, _page);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<T?> _sheet<T>(String title, Widget child) => showModalBottomSheet<T>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    constraints: const BoxConstraints(maxWidth: 720),
+    builder: (c) => SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(c).bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Enter a page from 1 to ${widget.pageCount}.'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _controller,
-              keyboardType: TextInputType.number,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Page number',
-                border: OutlineInputBorder(),
+            Padding(
+              padding: const EdgeInsets.only(left: 20, right: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(title, style: Theme.of(c).textTheme.titleLarge),
+                  ),
+                  const CloseButton(),
+                ],
               ),
-              onSubmitted: (_) => _submit(),
+            ),
+            Flexible(child: child),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _scripture() async {
+    final l = widget.lesson;
+    final refs = ScriptureReferenceParser.findInText(
+      _pageText().replaceAll(RegExp(r'\s+'), ' '),
+      context: l?.bibleReferences.firstOrNull,
+    ).map((m) => m.reference).toSet();
+    final more = l == null
+        ? null
+        : lessonPassages(l).where((r) => !refs.contains(r)).toList();
+    Widget links(Iterable<LinkedVerse> verses) => Wrap(
+      spacing: 18,
+      children: [
+        for (final link in verses)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: link,
+          ),
+      ],
+    );
+    final style = Theme.of(context).textTheme.titleMedium;
+    await _sheet<void>(
+      'Scripture · Page $_page',
+      SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (refs.isEmpty)
+              const Text('No references detected on this PDF page.'),
+            links(refs.map((r) => LinkedVerse(reference: r, style: style))),
+            if (more != null && more.isNotEmpty) ...[
+              const Divider(),
+              Text('From the lesson', style: style),
+              links(more.map((r) => LinkedVerse(reference: r, style: style))),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _textView() async {
+    final text = _pageText();
+    if (text.isEmpty) {
+      _notify('This page is an image. Pinch to enlarge the original.');
+      return;
+    }
+    var size = 20.0;
+    await _sheet<void>(
+      'Reading text · Page $_page',
+      StatefulBuilder(
+        builder: (c, refresh) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  tooltip: 'Smaller text',
+                  onPressed: size <= 16 ? null : () => refresh(() => size -= 2),
+                  icon: const Icon(Icons.text_decrease),
+                ),
+                TtsPlayButton(text: text, compact: true),
+                IconButton(
+                  tooltip: 'Larger text',
+                  onPressed: size >= 32 ? null : () => refresh(() => size += 2),
+                  icon: const Icon(Icons.text_increase),
+                ),
+              ],
+            ),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(22, 6, 22, 32),
+                child: SelectionArea(
+                  child: ScriptureContext(
+                    reading: widget.lesson?.bibleReferences.firstOrNull,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_scannedPages.contains(_page))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: Text(
+                              'Text from a scan. Check the original for exact wording.',
+                              style: Theme.of(c).textTheme.bodySmall,
+                            ),
+                          ),
+                        for (final paragraph in text.split('\n\n'))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child:
+                                RegExp(
+                                  r'^[A-Z][A-Z &/’():-]{2,}$',
+                                ).hasMatch(paragraph)
+                                ? Semantics(
+                                    header: true,
+                                    child: Text(
+                                      paragraph,
+                                      style: TextStyle(
+                                        fontSize: size * .82,
+                                        fontWeight: FontWeight.bold,
+                                        letterSpacing: .5,
+                                        color: Theme.of(c).colorScheme.primary,
+                                      ),
+                                    ),
+                                  )
+                                : ScriptureText(
+                                    paragraph,
+                                    style: TextStyle(
+                                      fontSize: size,
+                                      fontFamily: 'serif',
+                                      height: 1.65,
+                                    ),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+    );
+  }
+
+  Future<void> _pages() async {
+    final n = await _sheet<int>(
+      'Go to page',
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.flag_outlined),
+            title: Text('Lesson start · Page $_start'),
+            onTap: () => Navigator.pop(context, _start),
+          ),
+          Flexible(
+            child: GridView.builder(
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(16),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 80,
+                mainAxisExtent: 56,
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+              ),
+              itemCount: _total,
+              itemBuilder: (c, i) {
+                final n = i + 1;
+                return Material(
+                  color: n == _page
+                      ? Theme.of(c).colorScheme.primaryContainer
+                      : Theme.of(c).colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(8),
+                  child: InkWell(
+                    onTap: () => Navigator.pop(c, n),
+                    child: Stack(
+                      children: [
+                        Center(child: Text('$n')),
+                        if (_study.bookmarks.contains(n))
+                          const Positioned(
+                            top: 0,
+                            right: 3,
+                            child: Icon(Icons.bookmark, size: 14),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+    if (n != null && mounted) _go(n);
+  }
+
+  Future<void> _notes() async {
+    final page = _page;
+    final text = await showDialog<String>(
+      context: context,
+      builder: (_) => _PageNote(page: page, initial: _study.notes[page] ?? ''),
+    );
+    if (mounted && text != null) {
+      _change(() {
+        if (text.isEmpty) {
+          _study.notes.remove(page);
+        } else {
+          _study.notes[page] = text;
+        }
+      });
+    }
+  }
+
+  Future<void> _saved() async {
+    final n = await _sheet<int>(
+      'Saved in this lesson',
+      StatefulBuilder(
+        builder: (c, refresh) {
+          final pages = _study.savedPages;
+          return ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
+            children: [
+              if (pages.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Text(
+                    'Bookmark a page, write a note or select text in the PDF to save an excerpt.',
+                  ),
+                ),
+              for (final n in pages) ...[
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Page $n'),
+                  leading: Icon(
+                    _study.bookmarks.contains(n) ? Icons.bookmark : Icons.notes,
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.pop(c, n),
+                ),
+                if (_study.notes.containsKey(n))
+                  ScriptureText(
+                    _study.notes[n]!,
+                    style: Theme.of(c).textTheme.bodyLarge,
+                  ),
+                for (final s in _study.excerpts[n] ?? const <String>[])
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          color: Theme.of(c).colorScheme.tertiaryContainer,
+                          child: ScriptureText(
+                            s,
+                            style: TextStyle(
+                              color: Theme.of(
+                                c,
+                              ).colorScheme.onTertiaryContainer,
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove excerpt',
+                        icon: const Icon(Icons.close),
+                        onPressed: () {
+                          _change(() {
+                            final annotation = _highlights.remove((n, s));
+                            if (annotation != null) {
+                              annotation.isLocked = false;
+                              _pdf.removeAnnotation(annotation);
+                            }
+                            _study.regions.remove((n, s));
+                            _study.excerpts[n]!.remove(s);
+                            if (_study.excerpts[n]!.isEmpty) {
+                              _study.excerpts.remove(n);
+                            }
+                          });
+                          refresh(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                const Divider(),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+    if (mounted && n != null) _go(n);
+  }
+
+  void _mark((int, String) key) {
+    final boxes = _study.regions[key];
+    if (boxes == null ||
+        boxes.isEmpty ||
+        _highlights.containsKey(key) ||
+        key.$1 > _total ||
+        key.$1 < 1) {
+      return;
+    }
+    final annotation = HighlightAnnotation(
+      textBoundsCollection: [
+        for (final r in boxes) PdfTextLine(r, key.$2, key.$1),
+      ],
+    )..isLocked = true;
+    _highlights[key] = annotation;
+    _pdf.addAnnotation(annotation);
+  }
+
+  void _capture() {
+    final lines =
+        _viewerKey.currentState?.getSelectedTextLines() ?? <PdfTextLine>[];
+    final page = lines.firstOrNull?.pageNumber ?? _selectionPage;
+    final text = _selection;
+    if (text.isEmpty) return;
+    _change(() {
+      final list = _study.excerpts[page] ??= [];
+      if (!list.contains(text)) list.add(text);
+      if (lines.isNotEmpty) {
+        _study.regions.putIfAbsent(
+          (page, text),
+          () => [
+            for (final line in lines)
+              if (line.pageNumber == page) line.bounds,
+          ],
+        );
+        _mark((page, text));
+      }
+      _selection = '';
+    });
+    _pdf.clearSelection();
+    _notify('Excerpt saved on page $page.');
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void _search(String q) {
+    _hits?.removeListener(_refresh);
+    _hits?.clear();
+    final trimmed = q.trim();
+    _hits = trimmed.isEmpty ? null : _pdf.searchText(trimmed);
+    _hits?.addListener(_refresh);
+    _refresh();
+  }
+
+  void _toggleFind() {
+    if (_finding) {
+      _query.clear();
+      _search('');
+    }
+    setState(() => _finding = !_finding);
+  }
+
+  Widget _findBar() {
+    final hits = _hits;
+    final count = hits?.totalInstanceCount ?? 0;
+    return Row(
+      children: [
+        const SizedBox(width: 12),
+        Expanded(
+          child: TextField(
+            controller: _query,
+            textInputAction: TextInputAction.search,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: 'Find in PDF',
+              isDense: true,
+            ),
+            onSubmitted: _search,
+          ),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Go'),
+        if (hits != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: Text(
+              count == 0
+                  ? (hits.isSearchCompleted ? '0 results' : '…')
+                  : '${hits.currentInstanceIndex}/$count',
+            ),
+          ),
+        if (count == 0)
+          IconButton(
+            tooltip: 'Find text',
+            onPressed: () => _search(_query.text),
+            icon: const Icon(Icons.search),
+          ),
+        if (count > 0) ...[
+          IconButton(
+            tooltip: 'Previous result',
+            onPressed: hits?.previousInstance,
+            icon: const Icon(Icons.expand_less),
+          ),
+          IconButton(
+            tooltip: 'Next result',
+            onPressed: hits?.nextInstance,
+            icon: const Icon(Icons.expand_more),
+          ),
+        ],
+        IconButton(
+          tooltip: 'Close search',
+          onPressed: _toggleFind,
+          icon: const Icon(Icons.close),
         ),
       ],
     );
   }
 
-  void _submit() {
-    final value = int.tryParse(_controller.text.trim());
-    Navigator.of(context).pop(value);
+  Future<void> _option(String action) async {
+    switch (action) {
+      case 'start':
+        _go(_start);
+      case 'mode':
+        final page = _page;
+        setState(() => _single = !_single);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _go(page);
+        });
+      case 'share':
+        final box = context.findRenderObject()! as RenderBox;
+        try {
+          await Share.shareXFiles(
+            [
+              XFile.fromData(
+                Uint8List.sublistView(_bytes!, 0, _sourceLength),
+                mimeType: 'application/pdf',
+                name: 'StudyMate.pdf',
+              ),
+            ],
+            fileNameOverrides: const ['StudyMate.pdf'],
+            subject: widget.title,
+            sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+          );
+        } catch (_) {
+          _notify('Could not share the original PDF.');
+        }
+      case 'focus':
+        setState(() => _focus = true);
+    }
   }
+
+  Widget _viewer() {
+    if (_failed) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Could not open the PDF. Check your connection or download this unit with its guide.',
+                textAlign: TextAlign.center,
+              ),
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _failed = false;
+                    _bytes = null;
+                    _total = 0;
+                  });
+                  unawaited(_load());
+                },
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_bytes == null) return const Center(child: CircularProgressIndicator());
+    return SfPdfViewer.memory(
+      _bytes!,
+      key: _viewerKey,
+      canShowTextSelectionMenu: false,
+      controller: _pdf,
+      initialPageNumber: _page,
+      initialZoomLevel: _zoom,
+      maxZoomLevel: 5,
+      pageSpacing: 12,
+      canShowScrollHead: false,
+      canShowScrollStatus: false,
+      pageLayoutMode: _single
+          ? PdfPageLayoutMode.single
+          : PdfPageLayoutMode.continuous,
+      scrollDirection: _single
+          ? PdfScrollDirection.horizontal
+          : PdfScrollDirection.vertical,
+      onDocumentLoaded: (d) {
+        if (!mounted) return;
+        setState(() {
+          _document = d.document;
+          _total = d.document.pages.count;
+          if (_page < 1 || _page > _total) {
+            _study.page = _start.clamp(1, _total);
+          }
+        });
+        if (_page != _pdf.pageNumber) _go(_page);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _study.regions.keys.forEach(_mark);
+        });
+      },
+      onDocumentLoadFailed: (_) {
+        if (mounted) setState(() => _failed = true);
+      },
+      onZoomLevelChanged: (d) {
+        if (mounted) setState(() => _zoom = d.newZoomLevel);
+      },
+      onPageChanged: (d) {
+        if (!mounted || !_ready || d.newPageNumber == _page) return;
+        _change(() {
+          _study.page = d.newPageNumber;
+          _selection = '';
+        });
+      },
+      onTap: (details) {
+        final document = _document;
+        if (document == null ||
+            details.pageNumber < 1 ||
+            _selection.isNotEmpty) {
+          return;
+        }
+        try {
+          final passage = guidePassageAt(
+            document,
+            details.pageNumber,
+            details.pagePosition,
+            reading: widget.lesson?.bibleReferences.firstOrNull,
+          );
+          if (passage != null) showVersePreview(context, passage);
+        } on Exception catch (error) {
+          debugPrint('Could not resolve PDF reference: $error');
+        }
+      },
+      onTextSelectionChanged: (d) {
+        final value = d.selectedText?.trim() ?? '';
+        if (mounted && value != _selection) {
+          setState(() {
+            _selection = value;
+            _selectionPage = _page;
+          });
+        }
+      },
+    );
+  }
+
+  Widget _tools() {
+    Widget tool(IconData icon, String name, VoidCallback action) => Expanded(
+      child: Tooltip(
+        message: name,
+        child: TextButton(
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 1),
+            minimumSize: const Size(48, 50),
+          ),
+          onPressed: action,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 21),
+              Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Row(
+      children: [
+        tool(Icons.search, 'Search', _toggleFind),
+        tool(Icons.menu_book_outlined, 'Scripture', _scripture),
+        tool(Icons.text_fields, 'Text', _textView),
+        tool(
+          _study.notes.containsKey(_page)
+              ? Icons.sticky_note_2
+              : Icons.edit_note,
+          'Notes',
+          _notes,
+        ),
+        tool(Icons.bookmarks_outlined, 'Saved', _saved),
+      ],
+    );
+  }
+
+  Widget _navigation() {
+    final narrow =
+        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(16) > 22;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        IconButton(
+          tooltip: 'Previous page',
+          onPressed: _page > 1 ? () => _go(_page - 1) : null,
+          icon: const Icon(Icons.chevron_left),
+        ),
+        Flexible(
+          child: TextButton(
+            onPressed: _pages,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+            child: Text(
+              '$_page / $_total',
+              semanticsLabel: 'Page $_page of $_total. Go to page',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Next page',
+          onPressed: _page < _total ? () => _go(_page + 1) : null,
+          icon: const Icon(Icons.chevron_right),
+        ),
+        if (!narrow) const SizedBox(width: 16),
+        IconButton(
+          tooltip: 'Zoom out',
+          onPressed: _zoom <= 1 ? null : () => _adjust(_zoom - .25),
+          icon: const Icon(Icons.remove),
+        ),
+        IconButton(
+          tooltip: 'Fit page width',
+          onPressed: () => _adjust(1),
+          icon: const Icon(Icons.fit_screen_outlined),
+        ),
+        IconButton(
+          tooltip: 'Zoom in',
+          onPressed: _zoom >= 5 ? null : () => _adjust(_zoom + .25),
+          icon: const Icon(Icons.add),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final marked = _study.bookmarks.contains(_page);
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      backgroundColor: colors.surface,
+      appBar: _focus
+          ? null
+          : AppBar(
+              titleSpacing: 0,
+              title: Text(
+                widget.lesson?.title ?? widget.title ?? 'Study PDF',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              actions: !_ready
+                  ? null
+                  : [
+                      IconButton(
+                        tooltip: marked ? 'Remove bookmark' : 'Bookmark page',
+                        icon: Icon(
+                          marked ? Icons.bookmark : Icons.bookmark_border,
+                        ),
+                        onPressed: () => _change(() {
+                          if (marked) {
+                            _study.bookmarks.remove(_page);
+                          } else {
+                            _study.bookmarks.add(_page);
+                          }
+                        }),
+                      ),
+                      PopupMenuButton<String>(
+                        onSelected: _option,
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'start',
+                            child: Text('Lesson start · Page $_start'),
+                          ),
+                          const PopupMenuItem(
+                            value: 'focus',
+                            child: Text('Focus mode'),
+                          ),
+                          PopupMenuItem(
+                            value: 'mode',
+                            child: Text(
+                              _single
+                                  ? 'Scroll continuously'
+                                  : 'Single page view',
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'share',
+                            child: Text('Share original PDF'),
+                          ),
+                        ],
+                      ),
+                    ],
+            ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (!_focus && _ready)
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 660),
+                  child: _finding ? _findBar() : _tools(),
+                ),
+              ),
+            Expanded(
+              key: const ValueKey('document'),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _viewer(),
+                  if (_focus)
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: IconButton.filledTonal(
+                        tooltip: 'Exit focus mode',
+                        onPressed: () => setState(() => _focus = false),
+                        icon: const Icon(Icons.fullscreen_exit),
+                      ),
+                    ),
+                  if (_selection.isNotEmpty)
+                    Positioned(
+                      bottom: 12,
+                      left: 8,
+                      right: 8,
+                      child: Center(
+                        child: Material(
+                          elevation: 4,
+                          borderRadius: BorderRadius.circular(20),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: TextButton.icon(
+                                  onPressed: _capture,
+                                  icon: const Icon(Icons.border_color_outlined),
+                                  label: const Text('Highlight'),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Copy selection',
+                                icon: const Icon(Icons.copy),
+                                onPressed: () async {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: _selection),
+                                  );
+                                  if (mounted) {
+                                    _pdf.clearSelection();
+                                    _notify('Copied.');
+                                  }
+                                },
+                              ),
+                              IconButton(
+                                tooltip: 'Dismiss selection',
+                                onPressed: () {
+                                  _pdf.clearSelection();
+                                  setState(() => _selection = '');
+                                },
+                                icon: const Icon(Icons.close),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (!_focus &&
+                _ready &&
+                MediaQuery.viewInsetsOf(context).bottom == 0)
+              _navigation(),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PageNote extends StatefulWidget {
+  const _PageNote({required this.page, required this.initial});
+  final int page;
+  final String initial;
+  @override
+  State<_PageNote> createState() => _PageNoteState();
+}
+
+class _PageNoteState extends State<_PageNote> {
+  late final _text = TextEditingController(text: widget.initial);
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: Text('Private note · Page ${widget.page}'),
+    content: SizedBox(
+      width: 480,
+      child: TextField(
+        controller: _text,
+        autofocus: true,
+        minLines: 4,
+        maxLines: 12,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: const InputDecoration(
+          hintText: 'Key points, questions or Scripture',
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _text.text.trim()),
+        child: const Text('Save'),
+      ),
+    ],
+  );
 }

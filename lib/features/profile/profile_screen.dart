@@ -1,361 +1,343 @@
 import 'package:afc_studymate/data/drift/app_database.dart';
 import 'package:afc_studymate/data/models/enums.dart';
+import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/data/models/progress.dart';
 import 'package:afc_studymate/data/models/user_profile.dart';
 import 'package:afc_studymate/data/providers/progress_providers.dart';
 import 'package:afc_studymate/data/providers/user_providers.dart';
+import 'package:afc_studymate/data/services/notification_service.dart';
 import 'package:afc_studymate/data/services/progress_service.dart';
-import 'package:afc_studymate/features/settings/settings_screen.dart';
+import 'package:afc_studymate/features/sunday_school/study_library_screen.dart';
 import 'package:afc_studymate/widgets/design_system_widgets.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 
-class ProfileScreen extends HookConsumerWidget {
-  const ProfileScreen({super.key});
+Future<void> _saveProfile(WidgetRef ref, UserProfile profile) async {
+  await ref.read(appDatabaseProvider).upsertProfile(profile);
+  if (ref.context.mounted) triggerUserProfileRefresh(ref);
+}
 
+class ProfileScreen extends ConsumerWidget {
+  const ProfileScreen({super.key});
   static const String routeName = 'profile';
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final asyncProfile = ref.watch(userProfileProvider);
-    final asyncProgress = ref.watch(userProgressProvider(userProfileUserId));
-    final nameController = useTextEditingController();
-
+    final progress = ref.watch(userProgressProvider(userProfileUserId));
     return PremiumScaffold(
       backgroundAsset: 'assets/images/bg_journal.png',
       backgroundSlot: PremiumBackgroundSlots.profile,
       appBar: AppBar(
-        title: const Text(
-          'Profile & Progress',
-          style: TextStyle(color: Colors.white),
-        ),
+        title: const Text('Profile & progress'),
+        foregroundColor: Colors.white,
         backgroundColor: Colors.transparent,
-        elevation: 0,
       ),
-      body: SafeArea(
-        top: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth.clamp(0, 860).toDouble();
-            return Center(
-              child: SizedBox(
-                width: width,
-                child: asyncProfile.when(
-                  data: (profile) {
-                    final effectiveProfile = profile;
-                    if (nameController.text != effectiveProfile.name) {
-                      nameController.text = effectiveProfile.name;
-                    }
-
-                    return ListView(
-                      padding: const EdgeInsets.all(24),
-                      children: [
-                        _ProfileHeader(profile: effectiveProfile),
-                        const SizedBox(height: 32),
-
-                        // ── PROGRESS ──────────────────────────────────────────────
-                        _sectionLabel(context, 'YOUR PROGRESS'),
-                        const SizedBox(height: 16),
-                        asyncProgress.when(
-                          data: (progress) =>
-                              _ProgressSection(progress: progress, ref: ref),
-                          loading: () =>
-                              const Center(child: CircularProgressIndicator()),
-                          error: (e, _) => Text(
-                            'Error loading progress: $e',
-                            style: const TextStyle(color: Colors.white70),
-                          ),
-                        ),
-                        const SizedBox(height: 32),
-
-                        // ── PREFERENCES ───────────────────────────────────────────
-                        _sectionLabel(context, 'PREFERENCES'),
-                        const SizedBox(height: 16),
-                        PremiumGlassCard(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Name',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 13,
-                                  letterSpacing: 1.2,
-                                  color: Colors.white70,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              TextField(
-                                controller: nameController,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                                decoration: InputDecoration(
-                                  hintText: 'Your name',
-                                  hintStyle: TextStyle(
-                                    color: Colors.white.withOpacity(0.3),
-                                  ),
-                                  border: InputBorder.none,
-                                  isDense: true,
-                                  contentPadding: EdgeInsets.zero,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        PremiumGlassCard(
-                          padding: EdgeInsets.zero,
-                          child: Column(
-                            children: [
-                              _ProfileOption(
-                                icon: Icons.person_outline_rounded,
-                                label: 'Role',
-                                value: _formatName(effectiveProfile.role.name),
-                                onTap: () => _showRolePicker(
-                                  context,
-                                  ref,
-                                  effectiveProfile,
-                                ),
-                              ),
-                              const Divider(height: 1, color: Colors.white10),
-                              _ProfileOption(
-                                icon: Icons.class_outlined,
-                                label: 'Class/Track',
-                                value: effectiveProfile.targetTrack.label,
-                                onTap: () => _showTrackPicker(
-                                  context,
-                                  ref,
-                                  effectiveProfile,
-                                ),
-                              ),
-                              const Divider(height: 1, color: Colors.white10),
-                              _ProfileOption(
-                                icon: Icons.translate_rounded,
-                                label: 'Bible Translation',
-                                value:
-                                    effectiveProfile.translation ==
-                                        Translation.kjv
-                                    ? 'King James Version'
-                                    : 'Shona',
-                                onTap: () => _showTranslationPicker(
-                                  context,
-                                  ref,
-                                  effectiveProfile,
-                                ),
-                              ),
-                              const Divider(height: 1, color: Colors.white10),
-                              _ProfileOption(
-                                icon: Icons.tune_rounded,
-                                label: 'App Settings',
-                                value: 'Theme, fonts, background, data',
-                                onTap: () {
-                                  context.pushNamed(SettingsScreen.routeName);
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 40),
-                        AppButton(
-                          label: 'Save Changes',
-                          onPressed: () async {
-                            final updated = effectiveProfile.copyWith(
-                              name: nameController.text.trim().isEmpty
-                                  ? 'Learner'
-                                  : nameController.text.trim(),
-                            );
-                            await ref
-                                .read(appDatabaseProvider)
-                                .upsertProfile(updated);
-                            triggerUserProfileRefresh(ref);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Profile updated successfully!'),
-                              ),
-                            );
-                          },
-                        ),
-                        SizedBox(height: standardBottomContentPadding(context)),
-                      ],
-                    );
-                  },
+      body: ref
+          .watch(userProfileProvider)
+          .when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (e, _) => Center(child: Text(e.toString())),
+            data: (profile) => ListView(
+              padding: EdgeInsets.symmetric(
+                horizontal: responsiveHorizontalPadding(context),
+                vertical: 24,
+              ),
+              children: [
+                _ProfileHeader(profile: profile),
+                const SizedBox(height: 16),
+                Center(
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.edit_outlined),
+                    label: const Text('Edit name and role'),
+                    onPressed: () async {
+                      final edited = await showDialog<UserProfile>(
+                        context: context,
+                        builder: (_) => _EditProfile(profile),
+                      );
+                      if (edited == null || !context.mounted) return;
+                      final db = ref.read(appDatabaseProvider);
+                      final useDefault =
+                          edited.role == Role.teacher &&
+                          profile.role != Role.teacher &&
+                          await db.getSetting(
+                                'guide-preference:${profile.userId}',
+                              ) !=
+                              'chosen';
+                      if (!context.mounted) return;
+                      await _saveProfile(
+                        ref,
+                        useDefault
+                            ? edited.copyWith(showTeacherGuides: true)
+                            : edited,
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 28),
+                progress.when(
+                  data: (rows) => _ProgressSection(progress: rows),
                   loading: () =>
                       const Center(child: CircularProgressIndicator()),
-                  error: (profileError, _) =>
-                      Center(child: Text('Error: $profileError')),
+                  error: (e, _) => Text('Could not load progress. $e'),
                 ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget _sectionLabel(BuildContext context, String text) {
-    return Text(
-      text,
-      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-        color: Colors.white70,
-        letterSpacing: 1.5,
-      ),
-    );
-  }
-
-  String _formatName(String name) {
-    if (name.isEmpty) return '';
-    return name[0].toUpperCase() + name.substring(1);
-  }
-
-  void _showRolePicker(
-    BuildContext context,
-    WidgetRef ref,
-    UserProfile profile,
-  ) {
-    _showPicker<Role>(
-      context,
-      title: 'Select Role',
-      items: Role.selectableValues,
-      selected: profile.role,
-      labelBuilder: (r) => _formatName(r.name),
-      onSelected: (role) async {
-        final db = ref.read(appDatabaseProvider);
-        await db.upsertProfile(profile.copyWith(role: role));
-        triggerUserProfileRefresh(ref);
-      },
-    );
-  }
-
-  void _showTrackPicker(
-    BuildContext context,
-    WidgetRef ref,
-    UserProfile profile,
-  ) {
-    _showPicker<Track>(
-      context,
-      title: 'Select Class',
-      items: Track.values
-          .where((t) => t != Track.daybreak && t != Track.discovery)
-          .toList(),
-      selected: profile.targetTrack,
-      labelBuilder: (t) => t.label,
-      onSelected: (track) async {
-        final db = ref.read(appDatabaseProvider);
-        await db.upsertProfile(profile.copyWith(targetTrack: track));
-        triggerUserProfileRefresh(ref);
-      },
-    );
-  }
-
-  void _showTranslationPicker(
-    BuildContext context,
-    WidgetRef ref,
-    UserProfile profile,
-  ) {
-    _showPicker<Translation>(
-      context,
-      title: 'Select Translation',
-      items: Translation.values,
-      selected: profile.translation,
-      labelBuilder: (t) =>
-          t == Translation.kjv ? 'King James Version' : 'Shona',
-      onSelected: (t) async {
-        final db = ref.read(appDatabaseProvider);
-        await db.upsertProfile(profile.copyWith(translation: t));
-        triggerUserProfileRefresh(ref);
-      },
-    );
-  }
-
-  void _showPicker<T>(
-    BuildContext context, {
-    required String title,
-    required List<T> items,
-    required T selected,
-    required String Function(T) labelBuilder,
-    required ValueChanged<T> onSelected,
-  }) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF1C1C1E),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Text(
-                title,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+              ],
             ),
-            const Divider(height: 1, color: Colors.white10),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: items.length,
-                itemBuilder: (context, index) {
-                  final item = items[index];
-                  final isSelected = item == selected;
-                  return ListTile(
-                    title: Text(
-                      labelBuilder(item),
-                      style: TextStyle(
-                        color: isSelected ? Colors.blue : Colors.white,
-                        fontWeight: isSelected
-                            ? FontWeight.bold
-                            : FontWeight.normal,
-                      ),
-                    ),
-                    trailing: isSelected
-                        ? const Icon(Icons.check, color: Colors.blue)
-                        : null,
-                    onTap: () {
-                      onSelected(item);
-                      Navigator.pop(context);
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
+          ),
     );
   }
 }
 
-// ─── _ProgressSection ─────────────────────────────────────────────────────────
+class _EditProfile extends StatefulWidget {
+  const _EditProfile(this.profile);
+  final UserProfile profile;
+  @override
+  State<_EditProfile> createState() => _EditProfileState();
+}
 
-class _ProgressSection extends StatelessWidget {
-  const _ProgressSection({required this.progress, required this.ref});
-  final List<Progress> progress;
-  final WidgetRef ref;
+class _EditProfileState extends State<_EditProfile> {
+  late String name = widget.profile.name;
+  late Role role = widget.profile.role;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Edit profile'),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextFormField(
+          initialValue: name,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(labelText: 'Profile name'),
+          onChanged: (value) => setState(() => name = value.trim()),
+        ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<Role>(
+          initialValue: role,
+          decoration: const InputDecoration(labelText: 'Study role'),
+          items: [
+            for (final value in Role.selectableValues)
+              DropdownMenuItem(
+                value: value,
+                child: Text(value == Role.teacher ? 'Teacher' : 'Learner'),
+              ),
+          ],
+          onChanged: (value) => role = value ?? role,
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'Church administrators assign access to class summaries separately.',
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: name.isEmpty
+            ? null
+            : () => Navigator.pop(
+                context,
+                widget.profile.copyWith(name: name, role: role),
+              ),
+        child: const Text('Save'),
+      ),
+    ],
+  );
+}
+
+class SeriesSettings extends ConsumerWidget {
+  const SeriesSettings({this.reader = false, super.key});
+  final bool reader;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => Scaffold(
+    appBar: AppBar(title: Text(reader ? 'Lesson reader' : 'Study series')),
+    body: ref
+        .watch(userProfileProvider)
+        .when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => Center(child: Text(e.toString())),
+          data: (profile) => ListView(
+            padding: EdgeInsets.symmetric(
+              horizontal: responsiveHorizontalPadding(context),
+              vertical: 20,
+            ),
+            children: [
+              if (!reader) ...[
+                DropdownButtonFormField<Track>(
+                  initialValue: profile.targetTrack,
+                  decoration: const InputDecoration(
+                    labelText: 'Main Sunday School series',
+                  ),
+                  isExpanded: true,
+                  items: [
+                    for (final track in Track.values)
+                      if (track != Track.daybreak && track != Track.discovery)
+                        DropdownMenuItem(
+                          value: track,
+                          child: Text(track.label),
+                        ),
+                  ],
+                  onChanged: (track) {
+                    if (track != null && track != profile.targetTrack) {
+                      _updateSeries(
+                        ref,
+                        profile
+                            .setFollowing(track, true)
+                            .copyWith(targetTrack: track),
+                      );
+                    }
+                  },
+                ),
+                const SizedBox(height: 24),
+                Text(
+                  'Followed series',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Your main series appears first on Today. Catch-up only includes readings from the time you follow each series.',
+                ),
+                const SizedBox(height: 12),
+                Card(
+                  child: Column(
+                    children: [
+                      for (final track in Track.values)
+                        CheckboxListTile(
+                          title: Text(track.label),
+                          subtitle: track == profile.targetTrack
+                              ? const Text('Main series')
+                              : null,
+                          value: profile.effectiveFollowedTracks.contains(
+                            track,
+                          ),
+                          onChanged: track == profile.targetTrack
+                              ? null
+                              : (value) => _updateSeries(
+                                  ref,
+                                  profile.setFollowing(track, value ?? false),
+                                ),
+                        ),
+                    ],
+                  ),
+                ),
+              ] else
+                Card(
+                  child: Column(
+                    children: [
+                      SwitchListTile(
+                        title: const Text('Show teacher guides'),
+                        subtitle: const Text(
+                          'Anyone can open guides when available.',
+                        ),
+                        value: profile.showTeacherGuides,
+                        onChanged: (value) async {
+                          await ref
+                              .read(appDatabaseProvider)
+                              .upsertSetting(
+                                'guide-preference:${profile.userId}',
+                                'chosen',
+                              );
+                          if (context.mounted) {
+                            await _saveProfile(
+                              ref,
+                              profile.copyWith(showTeacherGuides: value),
+                            );
+                          }
+                        },
+                      ),
+                      const Divider(height: 1),
+                      SwitchListTile(
+                        title: const Text('Use device narration'),
+                        subtitle: const Text(
+                          'When off, play a regional recording if available. Otherwise use text-to-speech.',
+                        ),
+                        value:
+                            ref
+                                .watch(
+                                  preferDeviceAudioProvider(profile.userId),
+                                )
+                                .valueOrNull ??
+                            false,
+                        onChanged: (value) =>
+                            setDeviceAudio(ref, profile.userId, value),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: DropdownButtonFormField<Translation>(
+                          initialValue: profile.translation,
+                          decoration: const InputDecoration(
+                            labelText: 'Bible for lesson links',
+                          ),
+                          isExpanded: true,
+                          items: const [
+                            DropdownMenuItem(
+                              value: Translation.kjv,
+                              child: Text('King James Version'),
+                            ),
+                            DropdownMenuItem(
+                              value: Translation.shona,
+                              child: Text('Shona'),
+                            ),
+                          ],
+                          onChanged: (value) => _saveProfile(
+                            ref,
+                            profile.copyWith(translation: value),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+  );
+
+  Future<void> _updateSeries(WidgetRef ref, UserProfile profile) async {
+    final notifications = ref.read(notificationServiceProvider);
+    await _saveProfile(ref, profile);
+    if (!ref.context.mounted) return;
+    try {
+      await notifications.rearmReminders();
+    } catch (_) {
+      if (!ref.context.mounted) return;
+      ScaffoldMessenger.of(ref.context).showSnackBar(
+        const SnackBar(
+          content: Text('Saved your series. Check your reminder permissions.'),
+        ),
+      );
+    }
+  }
+}
+
+class _ProgressSection extends ConsumerWidget {
+  const _ProgressSection({required this.progress});
+  final List<Progress> progress;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final lessons = {
+      if (progress.isNotEmpty)
+        for (final lesson
+            in ref.watch(studyLibraryProvider).valueOrNull ?? const <Lesson>[])
+          lesson.id: lesson,
+    };
     final svc = ref.read(progressServiceProvider);
     final streak = svc.getStreak(progress);
     final bestStreak = svc.getBestStreak(progress);
     final recent = svc.getRecentActivity(progress);
 
-    // Group by lesson type (using track.name)
     final counts = <String, int>{};
     for (final p in progress) {
-      final key = _inferLabel(p.lessonId);
+      final key =
+          (lessons[p.lessonId]?.track ??
+                  ProgressService.trackFromId(p.lessonId))
+              ?.label ??
+          'Other';
       counts[key] = (counts[key] ?? 0) + 1;
     }
 
@@ -435,7 +417,12 @@ class _ProgressSection extends StatelessWidget {
           PremiumGlassCard(
             padding: EdgeInsets.zero,
             child: Column(
-              children: recent.map((p) => _ActivityRow(progress: p)).toList(),
+              children: recent
+                  .map(
+                    (p) =>
+                        _ActivityRow(progress: p, lesson: lessons[p.lessonId]),
+                  )
+                  .toList(),
             ),
           ),
         ],
@@ -464,16 +451,6 @@ class _ProgressSection extends StatelessWidget {
         ],
       ],
     );
-  }
-
-  String _inferLabel(String lessonId) {
-    if (lessonId.startsWith('search')) return 'Search';
-    if (lessonId.startsWith('answer')) return 'The Answer';
-    if (lessonId.startsWith('beginners')) return 'Beginners';
-    if (lessonId.startsWith('primary')) return 'Primary Pals';
-    if (lessonId.startsWith('discovery')) return 'Discovery';
-    if (lessonId.startsWith('daybreak')) return 'Daybreak';
-    return 'Other';
   }
 }
 
@@ -560,8 +537,9 @@ class _TrackProgressRow extends StatelessWidget {
 }
 
 class _ActivityRow extends StatelessWidget {
-  const _ActivityRow({required this.progress});
+  const _ActivityRow({required this.progress, required this.lesson});
   final Progress progress;
+  final Lesson? lesson;
 
   @override
   Widget build(BuildContext context) {
@@ -574,14 +552,15 @@ class _ActivityRow extends StatelessWidget {
         size: 20,
       ),
       title: Text(
-        progress.lessonId,
+        lesson?.title ?? progress.lessonId,
         style: const TextStyle(color: Colors.white, fontSize: 13),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      trailing: Text(
+      onTap: lesson == null ? null : () => openStudyLesson(context, lesson!),
+      subtitle: Text(
         date,
-        style: const TextStyle(color: Colors.white38, fontSize: 11),
+        style: const TextStyle(color: Colors.white70, fontSize: 12),
       ),
     );
   }
@@ -671,43 +650,6 @@ class _StatCard extends StatelessWidget {
             textAlign: TextAlign.center,
             style: const TextStyle(color: Colors.white60, fontSize: 10),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ProfileOption extends StatelessWidget {
-  const _ProfileOption({
-    required this.icon,
-    required this.label,
-    required this.value,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final String value;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      onTap: onTap,
-      leading: Icon(icon, color: Colors.white70),
-      title: Text(
-        label,
-        style: const TextStyle(color: Colors.white, fontSize: 16),
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            value,
-            style: const TextStyle(color: Colors.white38, fontSize: 14),
-          ),
-          const SizedBox(width: 8),
-          const Icon(Icons.chevron_right_rounded, color: Colors.white24),
         ],
       ),
     );

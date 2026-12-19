@@ -1,3 +1,5 @@
+import 'package:afc_studymate/data/drift/app_database.dart';
+import 'package:afc_studymate/data/providers/app_refresh_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -64,12 +66,10 @@ const _cloudBackupPrefKey = 'cloud_backup_enabled';
 const customizableBackgroundSlots = <AppBackgroundSlot>[
   AppBackgroundSlot.today,
   AppBackgroundSlot.journal,
-  AppBackgroundSlot.bible,
   AppBackgroundSlot.discovery,
   AppBackgroundSlot.discoveryArchive,
   AppBackgroundSlot.sundaySchool,
   AppBackgroundSlot.classRoster,
-  AppBackgroundSlot.teacherGuides,
   AppBackgroundSlot.memoryVerse,
   AppBackgroundSlot.profile,
   AppBackgroundSlot.settings,
@@ -91,16 +91,61 @@ class AppAppearancePresetConfig {
   final Map<AppBackgroundSlot, AppBackgroundMode> screenOverrides;
 }
 
+String _profileId(Ref ref) {
+  ref.watch(appDataRefreshTickProvider);
+  return ref.read(appDatabaseProvider).activeProfileId;
+}
+
+class StudyAppearance {
+  const StudyAppearance({this.colour = 'forest', this.textSize = 1});
+  final String colour;
+  final double textSize;
+}
+
+final studyAppearanceProvider =
+    StateNotifierProvider<StudyAppearanceController, StudyAppearance>(
+      (ref) => StudyAppearanceController(_profileId(ref))..load(),
+    );
+
+class StudyAppearanceController extends StateNotifier<StudyAppearance> {
+  StudyAppearanceController(this.profileId) : super(const StudyAppearance());
+  final String profileId;
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    state = StudyAppearance(
+      colour: prefs.getString('$profileId:study_colour') ?? 'forest',
+      textSize: (prefs.getDouble('$profileId:study_text_size') ?? 1).clamp(
+        1,
+        2,
+      ),
+    );
+  }
+
+  Future<void> update({String? colour, double? textSize}) async {
+    state = StudyAppearance(
+      colour: colour ?? state.colour,
+      textSize: textSize ?? state.textSize,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('$profileId:study_colour', state.colour);
+    await prefs.setDouble('$profileId:study_text_size', state.textSize);
+  }
+}
+
 final appThemeProvider = Provider<AppTheme>((ref) {
   final fontPack = ref.watch(appFontPackProvider);
-  return AppTheme(fontPack: fontPack);
+  return AppTheme(
+    fontPack: fontPack,
+    colour: ref.watch(studyAppearanceProvider).colour,
+  );
 });
 
 final themeModeProvider = StateNotifierProvider<ThemeModeController, ThemeMode>(
   (
     ref,
   ) {
-    return ThemeModeController()..load();
+    return ThemeModeController(profileId: _profileId(ref))..load();
   },
 );
 
@@ -118,14 +163,14 @@ final appThemeModeProvider = Provider<AppThemeMode>((ref) {
 
 final appFontPackProvider =
     StateNotifierProvider<AppFontPackController, AppFontPack>((ref) {
-      return AppFontPackController()..load();
+      return AppFontPackController(profileId: _profileId(ref))..load();
     });
 
 final appBackgroundModeProvider =
     StateNotifierProvider<AppBackgroundModeController, AppBackgroundMode>((
       ref,
     ) {
-      return AppBackgroundModeController()..load();
+      return AppBackgroundModeController(profileId: _profileId(ref))..load();
     });
 
 final StateNotifierProviderFamily<
@@ -139,7 +184,10 @@ screenBackgroundModeProvider =
       AppBackgroundMode,
       AppBackgroundSlot
     >((ref, slot) {
-      return ScreenBackgroundModeController(slot: slot)..load();
+      return ScreenBackgroundModeController(
+        slot: slot,
+        profileId: _profileId(ref),
+      )..load();
     });
 
 final lowResourceModeProvider = StateNotifierProvider<BoolPrefController, bool>(
@@ -156,11 +204,16 @@ final cloudBackupEnabledProvider =
     });
 
 class ThemeModeController extends StateNotifier<ThemeMode> {
-  ThemeModeController() : super(ThemeMode.system);
+  ThemeModeController({this.profileId = 'local_user'})
+    : super(ThemeMode.system);
+
+  final String profileId;
+  String scoped(String key) =>
+      profileId == 'local_user' ? key : 'profile:$profileId:$key';
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString(_themeModePrefKey);
+    final stored = prefs.getString(scoped(_themeModePrefKey));
     state = _fromStored(stored);
   }
 
@@ -174,7 +227,7 @@ class ThemeModeController extends StateNotifier<ThemeMode> {
         state = ThemeMode.system;
     }
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_themeModePrefKey, mode.name);
+    await prefs.setString(scoped(_themeModePrefKey), mode.name);
   }
 
   ThemeMode _fromStored(String? value) {
@@ -200,18 +253,23 @@ class ThemeModeController extends StateNotifier<ThemeMode> {
 }
 
 class AppFontPackController extends StateNotifier<AppFontPack> {
-  AppFontPackController() : super(AppFontPack.classic);
+  AppFontPackController({this.profileId = 'local_user'})
+    : super(AppFontPack.classic);
+
+  final String profileId;
+  String scoped(String key) =>
+      profileId == 'local_user' ? key : 'profile:$profileId:$key';
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString(_fontPackPrefKey);
+    final stored = prefs.getString(scoped(_fontPackPrefKey));
     state = _fromStored(stored);
   }
 
   Future<void> setFontPack(AppFontPack pack) async {
     state = pack;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_fontPackPrefKey, pack.name);
+    await prefs.setString(scoped(_fontPackPrefKey), pack.name);
   }
 
   AppFontPack _fromStored(String? value) {
@@ -225,11 +283,16 @@ class AppFontPackController extends StateNotifier<AppFontPack> {
 }
 
 class AppBackgroundModeController extends StateNotifier<AppBackgroundMode> {
-  AppBackgroundModeController() : super(AppBackgroundMode.trackDefault);
+  AppBackgroundModeController({this.profileId = 'local_user'})
+    : super(AppBackgroundMode.trackDefault);
+
+  final String profileId;
+  String scoped(String key) =>
+      profileId == 'local_user' ? key : 'profile:$profileId:$key';
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString(_backgroundModePrefKey);
+    final stored = prefs.getString(scoped(_backgroundModePrefKey));
     state = _backgroundModeFromStored(
       stored,
       fallback: AppBackgroundMode.trackDefault,
@@ -239,19 +302,25 @@ class AppBackgroundModeController extends StateNotifier<AppBackgroundMode> {
   Future<void> setBackgroundMode(AppBackgroundMode mode) async {
     state = mode;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_backgroundModePrefKey, mode.name);
+    await prefs.setString(scoped(_backgroundModePrefKey), mode.name);
   }
 }
 
 class ScreenBackgroundModeController extends StateNotifier<AppBackgroundMode> {
-  ScreenBackgroundModeController({required this.slot})
-    : super(AppBackgroundMode.followGlobal);
+  ScreenBackgroundModeController({
+    required this.slot,
+    this.profileId = 'local_user',
+  }) : super(AppBackgroundMode.followGlobal);
 
   final AppBackgroundSlot slot;
 
+  final String profileId;
+  String scoped(String key) =>
+      profileId == 'local_user' ? key : 'profile:$profileId:$key';
+
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString(_screenBackgroundPrefKey(slot));
+    final stored = prefs.getString(scoped(_screenBackgroundPrefKey(slot)));
     state = _backgroundModeFromStored(
       stored,
       fallback: AppBackgroundMode.followGlobal,
@@ -261,7 +330,7 @@ class ScreenBackgroundModeController extends StateNotifier<AppBackgroundMode> {
   Future<void> setBackgroundMode(AppBackgroundMode mode) async {
     state = mode;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_screenBackgroundPrefKey(slot), mode.name);
+    await prefs.setString(scoped(_screenBackgroundPrefKey(slot)), mode.name);
   }
 }
 
@@ -805,7 +874,8 @@ extension on AppBackgroundConfig {
 }
 
 class AppTheme {
-  AppTheme({required this.fontPack});
+  AppTheme({required this.fontPack, this.colour = 'forest'});
+  final String colour;
 
   final AppFontPack fontPack;
 
@@ -817,9 +887,12 @@ class AppTheme {
     final isDark = brightness == Brightness.dark;
     final colorScheme = ColorScheme.fromSeed(
       brightness: brightness,
-      seedColor: const Color(0xFF2C3E50),
-      primary: isDark ? const Color(0xFF8EACCD) : const Color(0xFF2C3E50),
-      surface: isDark ? const Color(0xFF1A1C1E) : const Color(0xFFF8FAFC),
+      seedColor: colour == 'plum'
+          ? const Color(0xFF754264)
+          : colour == 'ocean'
+          ? const Color(0xFF226E9E)
+          : const Color(0xFF285B4B),
+      surface: isDark ? const Color(0xFF15221E) : const Color(0xFFFFFEFA),
       background: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
     );
 
@@ -828,7 +901,9 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       colorScheme: colorScheme,
-      scaffoldBackgroundColor: colorScheme.surface,
+      scaffoldBackgroundColor: isDark
+          ? const Color(0xff101b18)
+          : const Color(0xfff7f6f1),
       visualDensity: VisualDensity.adaptivePlatformDensity,
       textTheme: customTextTheme,
       cardTheme: CardThemeData(

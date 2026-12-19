@@ -3,8 +3,9 @@ import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/data/providers/user_providers.dart';
 import 'package:afc_studymate/data/repositories/lesson_pdf_repository.dart';
 import 'package:afc_studymate/data/repositories/lesson_repository.dart';
-import 'package:afc_studymate/features/sunday_school/all_lessons/sunday_school_all_lessons_screen.dart';
 import 'package:afc_studymate/features/sunday_school/all_lessons/sunday_school_lesson_detail_screen.dart';
+import 'package:afc_studymate/features/sunday_school/study_library_screen.dart';
+import 'package:afc_studymate/utils/scripture_reference_parser.dart';
 import 'package:afc_studymate/widgets/design_system_widgets.dart';
 import 'package:afc_studymate/widgets/linked_verse.dart';
 import 'package:afc_studymate/widgets/pdf_viewer_screen.dart';
@@ -25,9 +26,10 @@ class SundaySchoolScreen extends HookConsumerWidget {
     final asyncProfile = ref.watch(userProfileProvider);
     final asyncLessons = ref.watch(_currentLessonsProvider);
     final theme = Theme.of(context);
-
-    void openAllLessons() =>
-        context.pushNamed(SundaySchoolAllLessonsScreen.routeName);
+    if (asyncLessons.hasValue &&
+        asyncLessons.value!.values.every((lesson) => lesson == null)) {
+      return const SafeArea(child: StudyLibraryScreen(embedded: true));
+    }
 
     return PremiumScaffold(
       backgroundAsset: 'assets/images/bg_sunday_school.png',
@@ -39,6 +41,11 @@ class SundaySchoolScreen extends HookConsumerWidget {
         ),
         actions: <Widget>[
           IconButton(
+            tooltip: 'Teacher guides',
+            icon: const Icon(Icons.school_outlined, color: Colors.white),
+            onPressed: () => context.pushNamed('teacherGuides'),
+          ),
+          IconButton(
             tooltip: 'Search lessons',
             icon: const Icon(Icons.search, color: Colors.white),
             onPressed: () => context.pushNamed('lessonSearch'),
@@ -46,7 +53,7 @@ class SundaySchoolScreen extends HookConsumerWidget {
           IconButton(
             tooltip: 'View all lessons',
             icon: const Icon(Icons.library_books_outlined, color: Colors.white),
-            onPressed: openAllLessons,
+            onPressed: () => context.push('/study-library'),
           ),
         ],
         backgroundColor: Colors.transparent,
@@ -65,25 +72,13 @@ class SundaySchoolScreen extends HookConsumerWidget {
                     final profile =
                         asyncProfile.valueOrNull ?? defaultUserProfile;
                     final targetTrack = profile.targetTrack;
-                    final isTeacher = profile.role == Role.teacher;
+                    final isTeacher = profile.showTeacherGuides;
 
                     // Reorder tracks to put targetTrack first
                     final orderedTracks = List<Track>.from(_sundaySchoolTracks);
                     if (orderedTracks.contains(targetTrack)) {
                       orderedTracks.remove(targetTrack);
                       orderedTracks.insert(0, targetTrack);
-                    }
-
-                    final hasLesson = orderedTracks.any(
-                      (track) => lessons[track] != null,
-                    );
-                    if (!hasLesson) {
-                      return const Center(
-                        child: Text(
-                          'Weekly lessons will appear here soon.',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                      );
                     }
 
                     return ListView(
@@ -143,7 +138,7 @@ class SundaySchoolScreen extends HookConsumerWidget {
                             padding: EdgeInsets.zero,
                             borderRadius: BorderRadius.circular(16),
                             child: InkWell(
-                              onTap: openAllLessons,
+                              onTap: () => context.push('/study-library'),
                               borderRadius: BorderRadius.circular(16),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -345,7 +340,7 @@ class _LessonPreviewCard extends ConsumerWidget {
           ],
           if (snippet.isNotEmpty) ...<Widget>[
             const SizedBox(height: 12),
-            Text(
+            ScriptureText(
               snippet,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: Colors.white.withOpacity(0.8),
@@ -372,6 +367,7 @@ class _LessonPreviewCard extends ConsumerWidget {
                         onPressed: () {
                           context.pushNamed(
                             PdfViewerScreen.routeName,
+                            extra: lesson,
                             queryParameters: {
                               'path': guide.path,
                               'title': guide.title,
@@ -520,15 +516,6 @@ class _TeacherToolkitCard extends ConsumerWidget {
             subtitle: 'Access guides for all classes',
             onTap: () {
               context.pushNamed('teacherGuides');
-            },
-          ),
-          const Divider(height: 24, color: Colors.white10),
-          _ToolkitItem(
-            icon: Icons.people_outline_rounded,
-            label: 'Class Roster',
-            subtitle: 'Track student attendance',
-            onTap: () {
-              context.pushNamed('classRoster');
             },
           ),
         ],

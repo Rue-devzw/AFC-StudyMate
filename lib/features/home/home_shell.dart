@@ -1,5 +1,5 @@
-import 'package:afc_studymate/data/models/enums.dart';
 import 'package:afc_studymate/data/providers/user_providers.dart';
+import 'package:afc_studymate/features/bible/bible_screen.dart';
 import 'package:afc_studymate/features/home/widgets/premium_bottom_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -16,21 +16,19 @@ class HomeShell extends ConsumerWidget {
 
     return profileAsync.when(
       data: (profile) {
-        final isTeacher = profile.role == Role.teacher;
-
         final navItems = <PremiumNavItem>[
           const PremiumNavItem(
             label: 'Today',
             icon: Icons.wb_sunny_outlined,
             activeIcon: Icons.wb_sunny,
           ),
-          PremiumNavItem(
-            label: isTeacher ? 'Teaching' : 'Lessons',
+          const PremiumNavItem(
+            label: 'Study',
             icon: Icons.school_outlined,
             activeIcon: Icons.school,
           ),
-          PremiumNavItem(
-            label: isTeacher ? 'Class Notes' : 'Journal',
+          const PremiumNavItem(
+            label: 'My Study',
             icon: Icons.auto_stories_outlined,
             activeIcon: Icons.auto_stories,
           ),
@@ -40,19 +38,22 @@ class HomeShell extends ConsumerWidget {
             activeIcon: Icons.menu_book,
           ),
           const PremiumNavItem(
-            label: 'Profile',
-            icon: Icons.person_outline,
-            activeIcon: Icons.person,
+            label: 'Settings',
+            icon: Icons.settings_outlined,
+            activeIcon: Icons.settings,
           ),
         ];
 
         return Scaffold(
-          extendBody: true, // Allow content to flow behind the glass bar
           body: shell,
-          bottomNavigationBar: PremiumBottomBar(
-            shell: shell,
-            items: navItems,
-          ),
+          bottomNavigationBar:
+              shell.currentIndex == 3 &&
+                  ref.watch(readerFocusProvider(profile.userId))
+              ? null
+              : PremiumBottomBar(
+                  shell: shell,
+                  items: navItems,
+                ),
         );
       },
       loading: () => const Scaffold(

@@ -45,18 +45,28 @@ dependencies:
   google_sign_in: ^7.2.0
   googleapis: ^14.0.0
   http: ^1.5.0
+  syncfusion_flutter_pdf: ^28.1.33
   syncfusion_flutter_pdfviewer: ^28.1.33
   crypto: ^3.0.6
+  cryptography: ^2.9.0
+  supabase_flutter: ^2.18.2
+  just_audio: ^0.10.6
+  flutter_secure_storage: ^10.3.4
 
+  flutter_riverpod: any
+  sqlite3: any
+  flutter_timezone: ^5.1.1
 flutter:
+  config:
+    enable-swift-package-manager: false
   uses-material-design: true
   assets:
     - assets/data/
     - assets/data_packs/
+    - assets/pdf_ocr/
     - assets/db/
     - assets/images/
     - assets/images/backgrounds/
-    - assets/images/discovery/
 
 analyzer:
   exclude:

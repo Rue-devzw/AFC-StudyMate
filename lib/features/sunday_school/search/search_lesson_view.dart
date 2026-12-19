@@ -3,7 +3,6 @@ import 'package:afc_studymate/data/models/enums.dart';
 import 'package:afc_studymate/data/models/journal_entry.dart';
 import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/data/services/analytics_service.dart';
-import 'package:afc_studymate/data/services/progress_service.dart';
 import 'package:afc_studymate/utils/scripture_reference_parser.dart';
 import 'package:afc_studymate/widgets/design_system_widgets.dart';
 import 'package:afc_studymate/widgets/lesson_display_options.dart';
@@ -50,7 +49,6 @@ class _SearchLessonViewState extends ConsumerState<SearchLessonView> {
 
   @override
   Widget build(BuildContext context) {
-    const userId = 'local_user';
     final payload = widget.lesson.payload;
     final questions = (payload['questions'] as List<dynamic>? ?? <dynamic>[])
         .map((dynamic e) => e as Map<String, dynamic>)
@@ -81,7 +79,6 @@ class _SearchLessonViewState extends ConsumerState<SearchLessonView> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          // ... rest of the children are fine
           // Unit Topic, Lesson Number & Lesson Topic
           Text(
             unitTopic.toUpperCase(),
@@ -105,7 +102,7 @@ class _SearchLessonViewState extends ConsumerState<SearchLessonView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: Text(
+                child: ScriptureText(
                   widget.lesson.title,
                   style: lessonReadingTextStyle(
                     context,
@@ -198,7 +195,7 @@ class _SearchLessonViewState extends ConsumerState<SearchLessonView> {
             ),
             const SizedBox(height: 16),
             AppCard(
-              child: Text(
+              child: ScriptureText(
                 resourceMaterial,
                 style: lessonReadingTextStyle(
                   context,
@@ -288,23 +285,6 @@ class _SearchLessonViewState extends ConsumerState<SearchLessonView> {
             ),
           ],
           const SizedBox(height: 48),
-          AppButton(
-            label: 'Complete Lesson',
-            icon: Icons.check_circle_outline,
-            onPressed: () async {
-              await ref
-                  .read(progressServiceProvider)
-                  .recordCompletion(
-                    userId: userId,
-                    lessonId: widget.lesson.id,
-                  );
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Lesson marked as completed!')),
-                );
-              }
-            },
-          ),
         ],
       ),
     );

@@ -1,3 +1,4 @@
+import 'package:afc_studymate/utils/scripture_reference_parser.dart';
 import 'package:afc_studymate/widgets/lesson_display_options.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -49,26 +50,26 @@ class PrimaryPalsGenericActivity extends StatelessWidget {
             color: Theme.of(context).colorScheme.primary,
           ),
           const SizedBox(height: 32),
-          Text(
+          ScriptureText(
             title ?? activityType,
             style: lessonReadingTextStyle(
               context,
               baseStyle: GoogleFonts.nunito(
                 textStyle: Theme.of(context).textTheme.headlineMedium,
                 fontWeight: FontWeight.w800,
-                color: Colors.black87,
+                color: Theme.of(context).colorScheme.onSurface,
               ),
             ),
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 24),
-          Text(
+          ScriptureText(
             instructions,
             style: lessonReadingTextStyle(
               context,
               baseStyle: GoogleFonts.nunito(
                 textStyle: Theme.of(context).textTheme.titleLarge,
-                color: Colors.black87,
+                color: Theme.of(context).colorScheme.onSurface,
               ),
             ),
             textAlign: TextAlign.center,

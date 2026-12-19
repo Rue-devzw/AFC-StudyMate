@@ -1,7 +1,11 @@
+import 'dart:convert';
+
 import 'package:afc_studymate/data/drift/app_database.dart';
 import 'package:afc_studymate/data/models/enums.dart';
 import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/data/services/schedule_service.dart';
+import 'package:afc_studymate/data/services/system_cloud_service.dart';
+import 'package:afc_studymate/utils/scripture_reference_parser.dart';
 import 'package:collection/collection.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -9,11 +13,18 @@ final lessonRepositoryProvider = Provider<LessonRepository>((ref) {
   return LessonRepository(
     database: ref.read(appDatabaseProvider),
     scheduleService: ref.read(scheduleServiceProvider),
+    publishedCalendar: PublishedCalendar(ref.read(appDatabaseProvider)),
   );
 });
 
 class LessonRepository {
-  LessonRepository({required this.database, required this.scheduleService});
+  LessonRepository({
+    required this.database,
+    required this.scheduleService,
+    this.publishedCalendar,
+  });
+
+  final PublishedCalendar? publishedCalendar;
 
   final AppDatabase database;
   final ScheduleService scheduleService;
@@ -23,13 +34,25 @@ class LessonRepository {
   }
 
   Future<Lesson?> getSundayLessonForDate(Track track, DateTime date) async {
+    if (publishedCalendar != null) {
+      final id = await publishedCalendar!.lessonFor(
+        track,
+        date,
+        includeSequence: true,
+      );
+      return id == null ? null : getLessonById(id);
+    }
     final lessons = await database.getLessonsByTrack(track);
     if (lessons.isEmpty) {
       return null;
     }
 
     final sortedLessons = lessons.toList()
-      ..sort((a, b) => (a.weekIndex ?? 0).compareTo(b.weekIndex ?? 0));
+      ..sort(
+        (a, b) => (a.weekIndex ?? a.dayIndex ?? 0).compareTo(
+          b.weekIndex ?? b.dayIndex ?? 0,
+        ),
+      );
     final targetWeek = scheduleService.weekIndexForTrackAt(track, date);
 
     if (track == Track.search || track == Track.answer) {
@@ -75,13 +98,24 @@ class LessonRepository {
   }
 
   Future<Lesson?> getDiscoveryLesson() async {
+    if (publishedCalendar != null) {
+      final id = await publishedCalendar!.lessonFor(
+        Track.discovery,
+        scheduleService.today,
+      );
+      return id == null ? null : getLessonById(id);
+    }
     final lessons = await database.getLessonsByTrack(Track.discovery);
     if (lessons.isEmpty) {
       return null;
     }
 
     final sortedLessons = lessons.toList()
-      ..sort((a, b) => (a.weekIndex ?? 0).compareTo(b.weekIndex ?? 0));
+      ..sort(
+        (a, b) => (a.weekIndex ?? a.dayIndex ?? 0).compareTo(
+          b.weekIndex ?? b.dayIndex ?? 0,
+        ),
+      );
     final targetWeek = scheduleService.discoveryWeekIndex;
 
     final exactMatch = sortedLessons.firstWhereOrNull(
@@ -128,6 +162,10 @@ class LessonRepository {
   }
 
   Future<Lesson?> getDaybreakLessonForDate(DateTime date) async {
+    if (publishedCalendar != null) {
+      final id = await publishedCalendar!.lessonFor(Track.daybreak, date);
+      return id == null ? null : getLessonById(id);
+    }
     final lessons = await database.getLessonsByTrack(Track.daybreak);
     if (lessons.isEmpty) {
       return null;
@@ -149,8 +187,46 @@ class LessonRepository {
     return lessons.first;
   }
 
-  Future<List<Lesson>> getLessonsForTrack(Track track) =>
-      database.getLessonsByTrack(track);
+  static int? _numberForId(String id) {
+    final match = RegExp(r'^(?:lesson|answer)_(\d+)$').firstMatch(id);
+    return match == null ? null : int.tryParse(match[1]!);
+  }
 
-  Future<Lesson?> getLessonById(String id) => database.getLesson(id);
+  Future<List<Lesson>> _published() async {
+    final raw = await database.getSetting('published_lessons');
+    if (raw == null) return [];
+    return (jsonDecode(raw) as List)
+        .cast<Map<String, dynamic>>()
+        .map(
+          (data) => Lesson(
+            id: data['id'] as String,
+            track: Track.values.firstWhere((t) => t.name == data['series']),
+            title: data['title'] as String,
+            bibleReferences: ScriptureReferenceParser.parseReferenceList(
+              (data['references'] as List? ?? []).join('; '),
+            ),
+            weekIndex: data['order'] as int?,
+            displayNumber: _numberForId(data['id'] as String),
+            payload: {...data, 'isPublished': true},
+          ),
+        )
+        .toList();
+  }
+
+  Future<List<Lesson>> getLessonsForTrack(Track track) async {
+    final original = await database.getLessonsByTrack(track);
+    final regional = (await _published())
+        .where((l) => l.track == track)
+        .toList();
+    final ids = regional.map((l) => l.id).toSet();
+    return [...original.where((l) => !ids.contains(l.id)), ...regional]..sort(
+      (a, b) => (a.weekIndex ?? a.dayIndex ?? 0).compareTo(
+        b.weekIndex ?? b.dayIndex ?? 0,
+      ),
+    );
+  }
+
+  Future<Lesson?> getLessonById(String id) async =>
+      (await _published()).where((l) => l.id == id).firstOrNull ??
+      await database.getLesson(id);
 }

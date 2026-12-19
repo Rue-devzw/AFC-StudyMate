@@ -2,7 +2,7 @@ import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/utils/scripture_reference_parser.dart';
 import 'package:afc_studymate/widgets/design_system_widgets.dart';
 import 'package:afc_studymate/widgets/lesson_display_options.dart';
-import 'package:afc_studymate/widgets/verse_card.dart';
+import 'package:afc_studymate/widgets/linked_verse.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -49,10 +49,7 @@ class DiscoveryLessonView extends ConsumerWidget {
         if (lesson.bibleReferences.isNotEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: VerseCard(
-              ref: lesson.bibleReferences.first,
-              translationLabel: 'Bible Reading',
-            ),
+            child: LessonPassages(lesson.bibleReferences),
           ),
         const SizedBox(height: 24),
         if (keyVerse.isNotEmpty)

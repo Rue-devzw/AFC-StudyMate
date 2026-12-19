@@ -1,501 +1,356 @@
+import 'dart:async';
+
+import 'package:afc_studymate/data/models/enums.dart';
 import 'package:afc_studymate/data/models/lesson.dart';
-import 'package:afc_studymate/data/models/user_profile.dart';
 import 'package:afc_studymate/data/providers/app_refresh_providers.dart';
+import 'package:afc_studymate/data/providers/progress_providers.dart';
 import 'package:afc_studymate/data/providers/user_providers.dart';
 import 'package:afc_studymate/data/repositories/lesson_repository.dart';
-import 'package:afc_studymate/data/services/feature_flags_service.dart';
+import 'package:afc_studymate/data/services/system_cloud_service.dart';
+import 'package:afc_studymate/features/sunday_school/study_library_screen.dart';
 import 'package:afc_studymate/widgets/design_system_widgets.dart';
 import 'package:afc_studymate/widgets/linked_verse.dart';
 import 'package:afc_studymate/widgets/retry_error_card.dart';
-import 'package:afc_studymate/widgets/skeleton_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-class DashboardData {
-  const DashboardData({
-    required this.profile,
-    this.daybreak,
-    this.sundaySchool,
-    this.discovery,
-  });
-  final Lesson? daybreak;
-  final Lesson? sundaySchool;
-  final Lesson? discovery;
-  final UserProfile profile;
-}
-
-class SyncStatus {
-  const SyncStatus({
-    required this.lastSyncedAt,
-    required this.lastAttemptSucceeded,
-  });
-
-  final DateTime? lastSyncedAt;
-  final bool lastAttemptSucceeded;
-}
-
-const _syncMetaKey = 'last_sync_at';
-const _syncSuccessKey = 'last_sync_success';
-
-final _syncRefreshTickProvider = StateProvider<int>((ref) => 0);
-
-final _syncStatusProvider = FutureProvider<SyncStatus>((ref) async {
-  ref.watch(_syncRefreshTickProvider);
-  final prefs = await SharedPreferences.getInstance();
-  final raw = prefs.getString(_syncMetaKey);
-  final parsed = raw == null ? null : DateTime.tryParse(raw);
-  final success = prefs.getBool(_syncSuccessKey) ?? false;
-  return SyncStatus(lastSyncedAt: parsed, lastAttemptSucceeded: success);
+typedef _Reading = ({
+  Track track,
+  Lesson? lesson,
+  bool scheduled,
+  bool studied,
 });
-
-final _dashboardDataProvider = FutureProvider<DashboardData>((ref) async {
-  ref.watch(appDataRefreshTickProvider);
-  final repo = ref.read(lessonRepositoryProvider);
-  final profile = await ref.watch(userProfileProvider.future);
-  final daybreak = await repo.getDaybreakLesson();
-  final sundaySchool = await repo.getCurrentSundayLesson(profile.targetTrack);
-  final discovery = await repo.getDiscoveryLesson();
-
-  return DashboardData(
-    daybreak: daybreak,
-    sundaySchool: sundaySchool,
-    discovery: discovery,
-    profile: profile,
+final _readingsProvider = FutureProvider<List<_Reading>>((ref) async {
+  final now = DateTime.now();
+  final refresh = Timer(
+    DateTime(now.year, now.month, now.day + 1).difference(now),
+    ref.invalidateSelf,
   );
+  ref.onDispose(refresh.cancel);
+  ref.watch(appDataRefreshTickProvider);
+  ref.watch(publishedCalendarRevisionProvider);
+  final repo = ref.watch(lessonRepositoryProvider);
+  final profileFuture = ref.watch(userProfileProvider.future);
+  final history = ref.watch(userProgressProvider(localUserId).future);
+  final profile = await profileFuture;
+  final completed = (await history).map((row) => row.lessonId).toSet();
+  final tracks = {profile.targetTrack, ...profile.effectiveFollowedTracks};
+  final readings = <_Reading>[];
+  for (final track in tracks) {
+    final current = await switch (track) {
+      Track.discovery => repo.getDiscoveryLesson(),
+      Track.daybreak => repo.getDaybreakLesson(),
+      _ => repo.getCurrentSundayLesson(track),
+    };
+    final library = current == null
+        ? await repo.getLessonsForTrack(track)
+        : <Lesson>[];
+    final lesson =
+        current ??
+        library.where((l) => !completed.contains(l.id)).firstOrNull ??
+        library.firstOrNull;
+    readings.add((
+      track: track,
+      lesson: lesson,
+      scheduled: current != null,
+      studied: completed.contains(lesson?.id),
+    ));
+  }
+  return readings;
 });
 
-class TodayScreen extends HookConsumerWidget {
+class TodayScreen extends ConsumerWidget {
   const TodayScreen({super.key});
-
-  static const String routeName = 'today';
-
+  static const routeName = 'today';
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final asyncData = ref.watch(_dashboardDataProvider);
-    final asyncSyncStatus = ref.watch(_syncStatusProvider);
-    final syncAvailable = ref.watch(remoteSyncAvailableProvider);
     final theme = Theme.of(context);
-    final horizontalPadding = responsiveHorizontalPadding(
-      context,
-      minPadding: 20,
-    );
-    final now = DateTime.now();
-    final dateString = DateFormat('EEEE, MMM d').format(now);
+    final readings = ref.watch(_readingsProvider);
+    Future<void> refresh() async {
+      try {
+        final cloud = await ref.read(systemCloudProvider.future);
+        await cloud?.refreshCalendar();
+        if (context.mounted) ref.invalidate(_readingsProvider);
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Unable to refresh the calendar. Your library is available offline.',
+              ),
+            ),
+          );
+        }
+      }
+    }
 
-    return PremiumScaffold(
-      backgroundAsset: 'assets/images/bg_dashboard.png',
-      backgroundSlot: PremiumBackgroundSlots.today,
+    return Scaffold(
+      appBar: AppBar(
+        leading: Icon(
+          Icons.auto_stories_rounded,
+          color: theme.colorScheme.primary,
+        ),
+        titleSpacing: 0,
+        title: const Text('AFM SEAR StudyMate', style: TextStyle(fontSize: 18)),
+        actions: [
+          IconButton(
+            tooltip: 'Switch profile',
+            onPressed: () => context.push('/profiles'),
+            icon: const Icon(Icons.account_circle_outlined),
+          ),
+        ],
+      ),
       body: RefreshIndicator(
-        onRefresh: () async {
-          if (syncAvailable) {
-            await _syncNow(context, ref);
-            return;
-          }
-          ref.invalidate(_dashboardDataProvider);
-        },
-        child: CustomScrollView(
-          slivers: [
-            SliverAppBar.large(
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-              title: asyncData.when(
-                data: (data) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+        onRefresh: refresh,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 850),
+            child: readings.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => RetryErrorCard(
+                message: 'Could not open your readings.',
+                onRetry: () => ref.invalidate(_readingsProvider),
+              ),
+              data: (rows) => ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 40),
+                children: [
+                  Text(
+                    DateFormat('EEEE, d MMMM').format(DateTime.now()),
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Today’s study',
+                    style: theme.textTheme.headlineLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -1,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  _Feature(rows.first),
+                  const SizedBox(height: 24),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Your week',
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => context.push('/study-library'),
+                        child: const Text('Study library'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  for (final row in rows.skip(1))
+                    _Shortcut(
+                      icon: row.track == Track.daybreak
+                          ? Icons.wb_twilight
+                          : row.track == Track.discovery
+                          ? Icons.explore_outlined
+                          : Icons.menu_book_outlined,
+                      title: switch (row.track) {
+                        Track.daybreak => 'Daybreak · Daily',
+                        Track.discovery => 'Discovery · Wednesday evening',
+                        _ => '${row.track.label} · Sunday',
+                      },
+                      detail: row.lesson == null
+                          ? 'Browse lessons'
+                          : '${row.scheduled ? "" : "Suggested · "}${row.lesson!.title}',
+                      onTap: () => row.lesson == null
+                          ? context.push('/study-library')
+                          : openStudyLesson(context, row.lesson!),
+                    ),
+                  _Shortcut(
+                    icon: Icons.history,
+                    title: 'Catch-up',
+                    detail: 'Review missed readings from your series',
+                    onTap: () => context.push('/catch-up'),
+                  ),
+                  _Shortcut(
+                    icon: Icons.bookmark_outline,
+                    title: 'Memory verses',
+                    detail: 'Practise your saved Scripture',
+                    onTap: () => context.pushNamed('memoryVerses'),
+                  ),
+                  _Shortcut(
+                    icon: Icons.church_outlined,
+                    title: 'Churches and classes',
+                    detail: 'Find a local class and meeting time',
+                    onTap: () => context.push('/churches'),
+                  ),
+                  if (ref.watch(systemCloudProvider).valueOrNull != null)
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.sync),
+                      label: const Text('Sync my study'),
+                      onPressed: () async {
+                        try {
+                          await ref
+                              .read(systemCloudProvider)
+                              .valueOrNull
+                              ?.sync();
+                          if (!context.mounted) return;
+                          ref.read(appDataRefreshTickProvider.notifier).state++;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Study history synced.'),
+                            ),
+                          );
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Could not sync. $e')),
+                            );
+                          }
+                        }
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Feature extends StatelessWidget {
+  const _Feature(this.row);
+  final _Reading row;
+  @override
+  Widget build(BuildContext context) {
+    final lesson = row.lesson;
+    final now = DateTime.now();
+    final sunday = DateUtils.addDaysToDate(now, 7 - now.weekday);
+    final number = row.track == Track.search || row.track == Track.answer
+        ? lesson?.displayNumber
+        : null;
+    final theme = Theme.of(context).textTheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        image: const DecorationImage(
+          image: AssetImage('assets/images/bg_dashboard.png'),
+          fit: BoxFit.cover,
+          alignment: Alignment.centerRight,
+          colorFilter: ColorFilter.mode(Color(0x33112e26), BlendMode.darken),
+        ),
+      ),
+      child: Container(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          gradient: const LinearGradient(
+            colors: [Color(0xfa112f28), Color(0xe8112f28), Color(0x88112f28)],
+            stops: [0, .45, 1],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'SUNDAY SCHOOL   /   ${row.track.label.toUpperCase()}',
+              style: theme.labelMedium?.copyWith(
+                color: const Color(0xfff4d298),
+                letterSpacing: 1.4,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              lesson?.title ?? 'Explore the library',
+              style: theme.headlineMedium?.copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                height: 1.15,
+              ),
+            ),
+            if (lesson != null && lesson.bibleReferences.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Wrap(
+                  spacing: 14,
+                  runSpacing: 8,
                   children: [
-                    Text(
-                      _getGreeting(now.hour, data.profile.name),
-                      style: theme.textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        color: Colors.white,
+                    for (final passage in lesson.bibleReferences)
+                      LinkedVerse(
+                        reference: passage,
+                        style: theme.bodyLarge?.copyWith(color: Colors.white),
                       ),
-                    ),
-                    Text(
-                      dateString,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: Colors.white.withValues(alpha: 0.7),
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 1,
-                      ),
-                    ),
                   ],
                 ),
-                loading: () => Text(
-                  _getGreeting(now.hour, ''),
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.w900,
-                    color: Colors.white,
-                  ),
-                ),
-                error: (_, __) => Text(
-                  _getGreeting(now.hour, ''),
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.w900,
-                    color: Colors.white,
-                  ),
-                ),
               ),
-              stretch: true,
-              surfaceTintColor: Colors.transparent,
+            const SizedBox(height: 10),
+            Text(
+              row.scheduled
+                  ? 'Sunday ${DateFormat('d MMMM').format(sunday)}${number == null ? '' : ' · Lesson $number'}'
+                  : 'Suggested reading from your main series',
+              style: theme.bodyMedium?.copyWith(color: Colors.white),
             ),
-            SliverPadding(
-              padding: EdgeInsets.symmetric(
-                horizontal: horizontalPadding,
-                vertical: 12,
+            const SizedBox(height: 22),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xfff6dbab),
+                foregroundColor: const Color(0xff17352e),
               ),
-              sliver: asyncData.when(
-                data: (data) => SliverList(
-                  delegate: SliverChildListDelegate([
-                    if (syncAvailable) ...<Widget>[
-                      _SyncStatusBadge(
-                        status: asyncSyncStatus.valueOrNull,
-                        onSyncNow: () => _syncNow(context, ref),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-                    if (data.daybreak != null)
-                      _VotdCard(lesson: data.daybreak!),
-                    const SizedBox(height: 32),
-                    Text(
-                      'Daily Reading',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _ActionCard(
-                      title: 'Daybreak',
-                      subtitle: data.daybreak?.title ?? "Today's Devotion",
-                      icon: Icons.wb_sunny_rounded,
-                      color: Colors.orangeAccent.shade400,
-                      onTap: () {
-                        context.pushNamed(
-                          'daybreak',
-                          pathParameters: {
-                            'date': DateTime.now().toIso8601String(),
-                          },
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      'Study',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _ActionCard(
-                      title: 'Sunday School',
-                      subtitle: data.sundaySchool != null
-                          ? '${data.profile.targetTrack.label}: ${data.sundaySchool!.title}'
-                          : "This week's lesson",
-                      icon: Icons.school_rounded,
-                      color: data.profile.targetTrack.color,
-                      onTap: () {
-                        context.go('/home/sunday-school');
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    _ActionCard(
-                      title: 'Discovery',
-                      subtitle: data.discovery != null
-                          ? 'Lesson ${data.discovery!.weekIndex ?? 0}: ${data.discovery!.title}'
-                          : 'Dive deeper mid-week',
-                      icon: Icons.explore_rounded,
-                      color: Colors.teal.shade300,
-                      onTap: () {
-                        context.pushNamed('discovery');
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    _ActionCard(
-                      title: 'Memory Verse',
-                      subtitle: 'Review your verse queue',
-                      icon: Icons.style_outlined,
-                      color: Colors.pinkAccent.shade200,
-                      onTap: () {
-                        context.pushNamed('memoryVerses');
-                      },
-                    ),
-                    SizedBox(
-                      height: standardBottomContentPadding(context),
-                    ), // Clear the floating glass bottom bar
-                  ]),
-                ),
-                loading: () => SliverList(
-                  delegate: SliverChildListDelegate(
-                    const [
-                      SkeletonCard(),
-                      SizedBox(height: 12),
-                      SkeletonCard(),
-                      SizedBox(height: 12),
-                      SkeletonCard(),
-                    ],
-                  ),
-                ),
-                error: (e, st) => SliverFillRemaining(
-                  child: RetryErrorCard(
-                    message: '$e',
-                    onRetry: () => ref.invalidate(_dashboardDataProvider),
-                  ),
-                ),
+              onPressed: () => lesson == null
+                  ? context.push('/study-library')
+                  : openStudyLesson(context, lesson),
+              label: Text(
+                lesson == null
+                    ? 'Browse lessons'
+                    : row.studied
+                    ? 'Revisit lesson'
+                    : 'Read lesson',
               ),
+              icon: const Icon(Icons.arrow_forward_rounded),
+              iconAlignment: IconAlignment.end,
             ),
           ],
         ),
       ),
     );
   }
-
-  String _getGreeting(int hour, String name) {
-    final firstName = name.split(' ').first;
-    final suffix = firstName.isNotEmpty && firstName != 'Learner'
-        ? ', $firstName!'
-        : '!';
-    if (hour < 12) return 'Good morning$suffix';
-    if (hour < 17) return 'Good afternoon$suffix';
-    return 'Good evening$suffix';
-  }
-
-  Future<void> _syncNow(BuildContext context, WidgetRef ref) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_syncMetaKey, DateTime.now().toIso8601String());
-    await prefs.setBool(_syncSuccessKey, false);
-    ref.read(_syncRefreshTickProvider.notifier).state++;
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Realtime cloud sync is disabled. Use Google Drive backup in Settings instead.',
-          ),
-        ),
-      );
-    }
-  }
 }
 
-class _SyncStatusBadge extends StatelessWidget {
-  const _SyncStatusBadge({
-    required this.status,
-    required this.onSyncNow,
-  });
-
-  final SyncStatus? status;
-  final Future<void> Function() onSyncNow;
-
-  @override
-  Widget build(BuildContext context) {
-    final last = status?.lastSyncedAt;
-    final label = last == null
-        ? 'Never synced'
-        : 'Last synced ${DateFormat.MMMd().add_jm().format(last)}';
-    final ok = status?.lastAttemptSucceeded ?? false;
-    return PremiumGlassCard(
-      borderRadius: BorderRadius.circular(14),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Row(
-        children: [
-          Icon(
-            ok ? Icons.cloud_done : Icons.cloud_off,
-            color: ok ? Colors.greenAccent : Colors.orangeAccent,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(color: Colors.white),
-            ),
-          ),
-          TextButton(
-            onPressed: onSyncNow,
-            child: const Text('Sync now'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _VotdCard extends StatelessWidget {
-  const _VotdCard({required this.lesson});
-  final Lesson lesson;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    // Find a verse snippet or use title
-    var verseText = 'Spend time in prayer and reflection today.';
-    final bibleRef = lesson.bibleReferences.isNotEmpty
-        ? lesson.bibleReferences.first
-        : null;
-    String? fallbackLabel;
-
-    final payload = lesson.payload;
-    if (payload.containsKey('devotion')) {
-      final text = payload['devotion'] as String;
-
-      // Attempt to extract the focus verse which is typically at the start
-      // of the devotion text, enclosed in “ ” or " " and followed by a reference in ( ).
-      // Example: "“And it came to pass...” (2 Kings 8:5) God is always..."
-      final focusVerseMatch = RegExp(
-        r'^[\"“](.*?)[\"”]\s*(?:\((.*?)\))?',
-      ).firstMatch(text.trim());
-
-      if (focusVerseMatch != null && focusVerseMatch.group(1)!.isNotEmpty) {
-        verseText = focusVerseMatch.group(1)!;
-        // If the regex captured a parenthetical reference and we have no
-        // structured BibleRef, store it as fallback label.
-        final parenthetical = focusVerseMatch.group(2);
-        if (parenthetical != null && bibleRef == null) {
-          fallbackLabel = parenthetical;
-        }
-      } else {
-        // Fallback to previous logic if no focus verse pattern is matched
-        final paragraphs = text
-            .split('\n\n')
-            .where((p) => p.trim().isNotEmpty)
-            .toList();
-        if (paragraphs.isNotEmpty) {
-          verseText = paragraphs.first;
-          // Strip any trailing references for the fallback
-          verseText = verseText.replaceAll(RegExp(r'\s*\([^)]+\)\s*$'), '');
-          if (verseText.length > 150) {
-            verseText = '${verseText.substring(0, 147)}...';
-          }
-        }
-      }
-    }
-
-    final referenceWidget = bibleRef != null
-        ? LinkedVerse(
-            reference: bibleRef,
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: Colors.white.withOpacity(0.9),
-              fontWeight: FontWeight.w800,
-              decoration: TextDecoration.underline,
-              decorationColor: Colors.white.withOpacity(0.5),
-            ),
-          )
-        : Text(
-            fallbackLabel ?? 'Verse of the Day',
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: Colors.white.withOpacity(0.9),
-              fontWeight: FontWeight.w800,
-            ),
-          );
-
-    return PremiumGlassCard(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'VERSE OF THE DAY',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: Colors.white.withOpacity(0.8),
-              letterSpacing: 2,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '"$verseText"',
-            style: theme.textTheme.titleLarge?.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w600,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 24),
-          referenceWidget,
-        ],
-      ),
-    );
-  }
-}
-
-class _ActionCard extends StatelessWidget {
-  const _ActionCard({
-    required this.title,
-    required this.subtitle,
+class _Shortcut extends StatelessWidget {
+  const _Shortcut({
     required this.icon,
-    required this.color,
+    required this.title,
+    required this.detail,
     required this.onTap,
   });
-
-  final String title;
-  final String subtitle;
   final IconData icon;
-  final Color color;
+  final String title;
+  final String detail;
   final VoidCallback onTap;
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return PremiumGlassCard(
-      padding: EdgeInsets.zero,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Container(
-                width: 56,
-                height: 56,
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Center(
-                  child: Icon(
-                    icon,
-                    size: 28,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: Colors.white.withOpacity(0.7),
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.chevron_right_rounded,
-                color: Colors.white.withOpacity(0.5),
-              ),
-            ],
-          ),
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        leading: CircleAvatar(
+          backgroundColor: scheme.primaryContainer,
+          foregroundColor: scheme.onPrimaryContainer,
+          child: Icon(icon),
         ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: Text(detail),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: onTap,
       ),
     );
   }

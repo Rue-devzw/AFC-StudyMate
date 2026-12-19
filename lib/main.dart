@@ -2,16 +2,29 @@ import 'dart:async';
 
 import 'package:afc_studymate/app_router.dart';
 import 'package:afc_studymate/data/services/app_bootstrap_service.dart';
+import 'package:afc_studymate/data/services/system_cloud_service.dart';
+import 'package:afc_studymate/features/profile/device_profiles_screen.dart';
 import 'package:afc_studymate/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:timezone/data/latest.dart' as tz;
+import 'package:timezone/timezone.dart' as timezone;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   tz.initializeTimeZones();
+  try {
+    timezone.setLocalLocation(
+      timezone.getLocation(
+        (await FlutterTimezone.getLocalTimezone()).identifier,
+      ),
+    );
+  } catch (_) {
+    // Preserve startup if the platform timezone is unavailable.
+  }
 
   await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
     DeviceOrientation.portraitUp,
@@ -37,6 +50,14 @@ class StudyMateApp extends HookConsumerWidget {
 
     return MaterialApp(
       title: 'AFM SEAR StudyMate',
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: TextScaler.linear(
+            ref.watch(studyAppearanceProvider).textSize,
+          ),
+        ),
+        child: child!,
+      ),
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
       theme: theme.lightTheme,
@@ -81,17 +102,29 @@ class _SplashWrapperState extends ConsumerState<_SplashWrapper> {
       _status = 'Starting StudyMate...';
     });
     try {
-      await ref.read(appBootstrapServiceProvider).bootstrap(
-        onProgress: (progress) {
-          if (!mounted) {
-            return;
-          }
-          setState(() {
-            _progress = progress.progress;
-            _status = progress.message;
-          });
-        },
-      );
+      await ref
+          .read(appBootstrapServiceProvider)
+          .bootstrap(
+            onProgress: (progress) {
+              if (!mounted) {
+                return;
+              }
+              setState(() {
+                _progress = progress.progress;
+                _status = progress.message;
+              });
+            },
+          );
+      if (systemUrl.isNotEmpty && systemKey.isNotEmpty) {
+        unawaited(
+          ref
+              .read(systemCloudProvider.future)
+              .then((service) async {
+                await service?.refreshCalendar();
+              })
+              .catchError((Object _) {}),
+        );
+      }
       if (!mounted) {
         return;
       }
@@ -120,11 +153,13 @@ class _SplashWrapperState extends ConsumerState<_SplashWrapper> {
     }
 
     final router = ref.watch(appRouterProvider);
-    return Router<Object?>(
-      routerDelegate: router.routerDelegate,
-      routeInformationParser: router.routeInformationParser,
-      routeInformationProvider: router.routeInformationProvider,
-      backButtonDispatcher: router.backButtonDispatcher,
+    return ProfileGate(
+      child: Router<Object?>(
+        routerDelegate: router.routerDelegate,
+        routeInformationParser: router.routeInformationParser,
+        routeInformationProvider: router.routeInformationProvider,
+        backButtonDispatcher: router.backButtonDispatcher,
+      ),
     );
   }
 }

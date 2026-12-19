@@ -459,6 +459,7 @@ class _RosterListState extends ConsumerState<_RosterList> {
                                       : () {
                                           context.pushNamed(
                                             PdfViewerScreen.routeName,
+                                            extra: lesson,
                                             queryParameters: {
                                               'path': guide.path,
                                               'title': guide.title,

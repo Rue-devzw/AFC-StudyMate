@@ -1,0 +1,466 @@
+/* Keep the active page and its tools in view, even in short landscape windows. */
+.app.bible-open {
+  background: var(--paper);
+}
+.app.bible-open main {
+  width: 100%;
+  max-width: none;
+  padding: 0;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.app.bible-open main > header {
+  display: none;
+}
+.app.bible-open main > p {
+  margin: 0;
+  padding: 0.45rem 1rem;
+  font-size: 0.9rem;
+}
+.app.bible-open:has(.b-focus) {
+  display: block;
+}
+.app.bible-open:has(.b-focus) > aside {
+  display: none;
+}
+.b-reader {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  isolation: isolate;
+}
+.b-tools,
+.b-rail,
+.b-right,
+.b-extra,
+.b-rail > div,
+.b-panel-head,
+.b-group,
+.b-end {
+  display: flex;
+  align-items: center;
+}
+.b-tools,
+.b-rail {
+  padding: 12px clamp(12px, 3vw, 44px);
+  gap: 8px;
+  flex-shrink: 0;
+}
+.b-tools {
+  border-bottom: 1px solid var(--line);
+  padding-top: max(12px, env(safe-area-inset-top));
+}
+.b-right {
+  margin-inline-start: auto;
+}
+.b-reader :is(.b-tools, .b-rail, .b-panel-head) button {
+  background: transparent;
+  border: 0;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  color: var(--link);
+  gap: 0.36rem;
+  font-size: 0.94rem;
+}
+.b-reader :is(.b-tools, .b-rail, .b-panel-head) button:enabled:hover {
+  background: var(--wash);
+  filter: none;
+}
+.b-reader button:disabled {
+  cursor: default;
+  opacity: 0.42;
+}
+.b-reader .b-tools .b-home {
+  display: none;
+}
+.b-reader .b-tools .b-picker {
+  background: var(--wash);
+  font-weight: 680;
+  padding-inline: 16px;
+  min-width: 0;
+  font-size: 1rem;
+}
+.b-picker span,
+.b-rail button span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.b-tools .b-extra {
+  gap: 2px;
+  padding-right: 10px;
+  border-right: 1px solid var(--line);
+  margin-right: 6px;
+}
+.b-tools .b-right .b-extra {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.b-tools select {
+  width: auto;
+  min-height: 44px;
+  border-color: var(--line);
+  padding: 0 9px;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+.b-aa {
+  font:
+    600 1.32rem/1 Georgia,
+    serif;
+  letter-spacing: -0.05em;
+}
+.b-tools button[aria-label="Bible tools"] svg {
+  stroke-width: 3.5;
+}
+.b-scroll {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior-y: contain;
+  outline-offset: -4px;
+  scrollbar-color: var(--line) transparent;
+}
+.b-page {
+  width: min(100%, 47rem);
+  margin: 0 auto;
+  padding: 0 24px 22px;
+}
+.b-title {
+  text-align: center;
+  padding: clamp(26px, 5vh, 52px) 0 24px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.b-title h1 {
+  font:
+    500 clamp(2.1rem, 3.6vw, 2.85rem)/1.18 Georgia,
+    serif;
+  color: var(--ink);
+  letter-spacing: -0.035em;
+  margin: 9px 0 10px;
+}
+.b-overline {
+  font-size: 0.71rem;
+  letter-spacing: 0.19em;
+  text-transform: uppercase;
+  font-weight: 650;
+  color: var(--link);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: center;
+}
+.b-overline:before,
+.b-overline:after {
+  content: "";
+  width: 32px;
+  height: 1px;
+  background: color-mix(in srgb, var(--link) 35%, transparent);
+}
+.b-page button.b-verse,
+.b-panel .b-preview,
+.b-results button span {
+  font: 400
+    calc(var(--verse-size) * var(--reading-scale, 1))/var(--verse-height)
+    var(--verse-face);
+  letter-spacing: normal;
+  text-wrap: pretty;
+  color: var(--ink);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.b-page button.b-verse {
+  border: 0;
+  background: transparent;
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr);
+  align-items: start;
+  justify-content: stretch;
+  gap: 10px;
+  width: 100%;
+  padding: 0.34em 8px 0.34em 1px;
+  min-height: 46px;
+  border-radius: 7px;
+}
+.b-page button.b-verse:hover {
+  filter: none;
+}
+@media (hover: hover) {
+  .b-page button.b-verse:hover {
+    background: var(--wash);
+  }
+}
+.b-page button.b-selected {
+  background: var(--wash);
+  box-shadow: inset 3px 0 var(--link);
+}
+.b-page button.b-marked > span + span {
+  background: color-mix(in srgb, #e9b02a 24%, transparent);
+  border-radius: 4px;
+}
+.b-gutter {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  display: grid;
+  gap: 4px;
+  justify-items: end;
+  padding-top: 0.35rem;
+  font:
+    650 0.79rem/1.35 system-ui,
+    sans-serif;
+  color: var(--link);
+  font-variant-numeric: tabular-nums;
+}
+.b-gutter svg {
+  width: 14px;
+  height: 14px;
+}
+.b-end {
+  margin-top: 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.b-rail {
+  border-top: 1px solid var(--line);
+  padding-block: 8px max(8px, env(safe-area-inset-bottom));
+  justify-content: space-between;
+}
+.b-rail > button {
+  max-width: 34%;
+}
+.b-reader .b-rail .b-jump {
+  background: var(--wash);
+  padding-inline: 16px;
+}
+.b-rail .b-jump svg {
+  width: 17px;
+}
+.b-panel {
+  padding: 0;
+  width: min(94vw, 560px);
+  max-width: none;
+  max-height: min(86dvh, 840px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 24px 100px #0003;
+}
+.b-panel:modal {
+  display: flex;
+  flex-direction: column;
+}
+.b-panel-head {
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 18px 14px 24px;
+  border-bottom: 1px solid var(--line);
+}
+.b-panel-head h2 {
+  margin: 0;
+  font-size: 1.48rem;
+}
+.b-panel-body {
+  padding: 20px 24px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.b-books,
+.b-numbers {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+}
+.b-books {
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+}
+.b-panel h3 {
+  margin: 20px 0 10px;
+}
+.b-books button,
+.b-numbers button,
+.b-group button[aria-pressed="false"] {
+  border: 1px solid var(--line);
+  padding: 4px 6px;
+  background: var(--paper);
+  color: var(--link);
+}
+.b-books button {
+  justify-content: start;
+  padding-inline: 10px;
+}
+.b-panel button[aria-current="true"],
+.b-panel button[aria-pressed="true"] {
+  background: var(--accent);
+  color: #fff;
+}
+.b-panel button[aria-current="false"]:hover,
+.b-results button:hover {
+  background: var(--wash);
+}
+.b-results button {
+  border: 0;
+  background: transparent;
+  padding: 14px 4px;
+  display: block;
+  width: 100%;
+  text-align: left;
+  color: var(--link);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.b-results button span {
+  display: block;
+  font-size: 1.08rem;
+  line-height: 1.45;
+  margin-top: 5px;
+}
+.b-panel .b-preview {
+  margin: 0;
+  max-height: 28dvh;
+  overflow: auto;
+}
+.b-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.b-group {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.b-group button {
+  flex: 1;
+  padding: 5px 8px;
+  line-height: 1.35;
+}
+.b-panel input[type="range"] {
+  accent-color: var(--accent);
+  padding: 0;
+}
+@media (max-width: 800px) {
+  .app.bible-open {
+    display: block;
+  }
+  .app.bible-open > aside,
+  .b-tools .b-extra {
+    display: none;
+  }
+  .b-reader .b-tools .b-home {
+    display: inline-flex;
+  }
+  .b-tools,
+  .b-rail {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+  .b-tools {
+    padding-top: max(6px, env(safe-area-inset-top));
+  }
+  .b-rail {
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+  .b-reader .b-tools .b-picker,
+  .b-reader .b-rail .b-jump {
+    font-size: 0.91rem;
+    padding: 0 9px;
+    gap: 3px;
+  }
+  .b-reader :is(.b-tools, .b-rail) button {
+    padding: 0 4px;
+    gap: 1px;
+    font-size: 0.86rem;
+  }
+  .b-tools select {
+    padding: 0 2px;
+    font-size: 0.84rem;
+  }
+  .b-title {
+    padding: 26px 0 16px;
+  }
+  .b-page {
+    padding-inline: clamp(10px, 3vw, 22px);
+  }
+  .b-page button.b-verse {
+    gap: 8px;
+    grid-template-columns: 1.75rem minmax(0, 1fr);
+    padding-block: 0.28em;
+  }
+  .b-panel-head,
+  .b-panel-body {
+    padding: 14px;
+  }
+}
+@media (max-width: 400px) {
+  .b-tools,
+  .b-rail {
+    padding-inline: 2px;
+    gap: 2px;
+  }
+  .b-reader .b-tools .b-picker {
+    padding-inline: 5px;
+  }
+  .b-picker svg,
+  .b-rail .b-jump svg {
+    display: none;
+  }
+  .b-rail > button {
+    max-width: 29%;
+  }
+  .b-rail button span {
+    font-size: 0.81rem;
+  }
+  .b-group button {
+    padding: 5px;
+    font-size: 0.8rem;
+  }
+}
+@media (max-width: 350px) {
+  .b-tools button[aria-label="Reading appearance"] {
+    display: none;
+  }
+  .b-rail > button span {
+    display: none;
+  }
+}
+@media (max-height: 480px) {
+  .b-tools,
+  .b-rail {
+    padding-block: 1px;
+  }
+  .b-title {
+    padding: 12px 0;
+  }
+  .b-title .b-overline {
+    display: none;
+  }
+  .b-title h1 {
+    margin: 0;
+    font-size: 1.7rem;
+  }
+}
+
+.passage .passage-body.prose > div p {
+  display: grid;
+  grid-template-columns: 1.65rem minmax(0, 1fr);
+  gap: 0.6rem;
+  align-items: start;
+  margin: 0.68em 0;
+  line-height: 1.6;
+}
+.passage-body sup {
+  white-space: nowrap;
+  text-align: end;
+  padding-top: 0.4em;
+}
+.lesson-link[aria-current="date"] {
+  background: var(--wash);
+  box-shadow: inset 3px 0 var(--link);
+  color: var(--link);
+}
