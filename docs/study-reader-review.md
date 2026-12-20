@@ -6,7 +6,7 @@
 
 Help someone open the current SEAR lesson, explore its Scripture in context and continue personal study across Sunday School, Wednesday Discovery and daily Daybreak. The main series comes first. Learners can browse all lessons, including future readings, without joining a class. Completion comes from reading through the lesson or finishing narration. The app requires no submissions or attendance records.
 
-A regional calendar entry takes priority for its series and week. Search and Answer use the paired 208-lesson sequence wherever a regional entry is missing. Search 120, God’s Love, falls on Sunday 20 December 2026. The next lesson appears on Monday 21 December. Today, the study library, catch-up and reminders use that same sequence. For other series without published dates, Today labels the alternative as a suggestion. A church can set its meeting time without changing the regional lesson. Catch-up uses the dates a learner followed each series and excludes breaks.
+A regional calendar entry takes priority for its series and week. Search and Answer use the paired 208-lesson sequence wherever a regional entry is missing. Search 120, God’s Love, falls on Sunday 20 December 2026. The next lesson appears on Monday 21 December. Discovery follows printed unit order. From Sunday 20 December the app shows Judgment of Judah for Wednesday 23 December 2026, with the next Discovery reading available on Sunday 27 December. Today, the study library, catch-up and reminders use the same calendar. For other series without published dates, Today labels the alternative as a suggestion. A church can set its meeting time without changing the regional lesson. Catch-up uses the dates a learner followed each series and excludes breaks.
 
 ## What changed
 

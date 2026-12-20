@@ -7,6 +7,7 @@ import 'package:afc_studymate/data/models/lesson.dart';
 import 'package:afc_studymate/data/providers/progress_providers.dart';
 import 'package:afc_studymate/data/providers/user_providers.dart';
 import 'package:afc_studymate/data/repositories/lesson_repository.dart';
+import 'package:afc_studymate/data/services/schedule_service.dart';
 import 'package:afc_studymate/data/services/system_cloud_service.dart';
 import 'package:afc_studymate/widgets/design_system_widgets.dart';
 import 'package:flutter/material.dart';
@@ -21,17 +22,19 @@ final _currentIdsProvider = FutureProvider<Set<String>>((ref) async {
     ref.invalidateSelf,
   );
   ref.onDispose(timer.cancel);
-  final day = DateTime.utc(now.year, now.month, now.day);
-  final monday = day.subtract(Duration(days: day.weekday - 1));
+  final currentDates = {
+    for (final t in Track.values)
+      t.name: ScheduleService.studyDate(
+        t,
+        now,
+      ).toIso8601String().substring(0, 10),
+  };
   final entries = await PublishedCalendar(
     ref.watch(appDatabaseProvider),
   ).effectiveEntries();
   return {
     for (final row in entries)
-      if (row['study_date'] ==
-          (row['series'] == 'daybreak' ? day : monday)
-              .toIso8601String()
-              .substring(0, 10))
+      if (row['study_date'] == currentDates[row['series']])
         row['lesson_id'] as String,
   };
 });
@@ -86,11 +89,6 @@ class _LibraryState extends ConsumerState<StudyLibraryScreen> {
     )).map((p) => p.lessonId).toSet();
     final entries = await PublishedCalendar(db).effectiveEntries();
     final today = DateTime.now();
-    final monday = DateTime(
-      today.year,
-      today.month,
-      today.day,
-    ).subtract(Duration(days: today.weekday - 1));
     final missed = <String>{};
     for (final row in entries) {
       final track = Track.values.firstWhere((t) => t.name == row['series']);
@@ -98,20 +96,15 @@ class _LibraryState extends ConsumerState<StudyLibraryScreen> {
       bool followedOn(DateTime date) => profile.periodsFor(track).any((period) {
         final start = DateTime.tryParse(period['start'] ?? '');
         if (start == null) return false;
-        final day = DateTime(start.year, start.month, start.day);
-        final first = track == Track.daybreak
-            ? day
-            : day.subtract(Duration(days: day.weekday - 1));
+        final first = ScheduleService.studyDate(track, start);
         final end = DateTime.tryParse(period['end'] ?? '');
-        return !date.isBefore(first) && (end == null || date.isBefore(end));
+        return !date.isBefore(first) &&
+            (end == null ||
+                date.isBefore(DateTime.utc(end.year, end.month, end.day)));
       });
-      final date = DateTime.parse(row['study_date'] as String);
+      final date = DateTime.parse('${row['study_date']}T00:00:00Z');
       if (followedOn(date) &&
-          date.isBefore(
-            track == Track.daybreak
-                ? DateTime(today.year, today.month, today.day)
-                : monday,
-          ) &&
+          date.isBefore(ScheduleService.studyDate(track, today)) &&
           !completed.contains(row['lesson_id'])) {
         missed.add(row['lesson_id'] as String);
       }

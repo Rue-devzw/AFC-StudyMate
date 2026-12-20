@@ -41,7 +41,7 @@ flutter build appbundle --release --dart-define=USE_FIREBASE=false
 
 Notes:
 
-- If `keystore.properties` is missing, the Gradle config falls back to debug signing so local release-style builds still work.
+- If `keystore.properties` is missing, the release remains unsigned. Use a debug build for local testing and the registered upload key for Play.
 - Before Play Store submission, confirm the final package id remains `org.afmsear.studymate`.
 - Confirm Google Sign-In works with the release SHA fingerprints registered in Google Cloud / Firebase.
 - For the Play Console flow, see [android-play-release.md](android-play-release.md).

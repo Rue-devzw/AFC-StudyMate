@@ -97,64 +97,23 @@ class LessonRepository {
         numberedLessons.last;
   }
 
-  Future<Lesson?> getDiscoveryLesson() async {
+  Future<Lesson?> getDiscoveryLesson() =>
+      getDiscoveryLessonForDate(scheduleService.today);
+
+  Future<Lesson?> getDiscoveryLessonForDate(DateTime date) async {
     if (publishedCalendar != null) {
       final id = await publishedCalendar!.lessonFor(
         Track.discovery,
-        scheduleService.today,
+        date,
+        includeSequence: true,
       );
       return id == null ? null : getLessonById(id);
     }
+    final week = scheduleService.discoveryWeekIndexForDate(date);
     final lessons = await database.getLessonsByTrack(Track.discovery);
-    if (lessons.isEmpty) {
-      return null;
-    }
-
-    final sortedLessons = lessons.toList()
-      ..sort(
-        (a, b) => (a.weekIndex ?? a.dayIndex ?? 0).compareTo(
-          b.weekIndex ?? b.dayIndex ?? 0,
-        ),
-      );
-    final targetWeek = scheduleService.discoveryWeekIndex;
-
-    final exactMatch = sortedLessons.firstWhereOrNull(
-      (lesson) => lesson.weekIndex == targetWeek,
+    return lessons.firstWhereOrNull(
+      (lesson) => ScheduleService.discoveryOrder(lesson.id) == week,
     );
-    if (exactMatch != null && _isUsableDiscoveryLesson(exactMatch)) {
-      return exactMatch;
-    }
-
-    final nextUsable = sortedLessons.firstWhereOrNull(
-      (lesson) =>
-          (lesson.weekIndex ?? -1) >= targetWeek &&
-          _isUsableDiscoveryLesson(lesson),
-    );
-    if (nextUsable != null) {
-      return nextUsable;
-    }
-
-    return sortedLessons.firstWhereOrNull(_isUsableDiscoveryLesson) ??
-        sortedLessons.first;
-  }
-
-  bool _isUsableDiscoveryLesson(Lesson lesson) {
-    if (lesson.track != Track.discovery) {
-      return true;
-    }
-    final title = lesson.title.trim().toUpperCase();
-    if (title == 'UNIT') {
-      return false;
-    }
-    final payload = lesson.payload;
-    final questions = payload['questions'] as List<dynamic>? ?? <dynamic>[];
-    final hasAnyBodyContent =
-        (payload['background'] as String? ?? '').trim().isNotEmpty ||
-        (payload['conclusion'] as String? ?? '').trim().isNotEmpty ||
-        (payload['keyVerse'] as String? ?? '').trim().isNotEmpty ||
-        questions.isNotEmpty ||
-        lesson.bibleReferences.isNotEmpty;
-    return hasAnyBodyContent;
   }
 
   Future<Lesson?> getDaybreakLesson() async {
@@ -220,9 +179,13 @@ class LessonRepository {
         .toList();
     final ids = regional.map((l) => l.id).toSet();
     return [...original.where((l) => !ids.contains(l.id)), ...regional]..sort(
-      (a, b) => (a.weekIndex ?? a.dayIndex ?? 0).compareTo(
-        b.weekIndex ?? b.dayIndex ?? 0,
-      ),
+      (a, b) => track == Track.discovery
+          ? ScheduleService.discoveryOrder(
+              a.id,
+            ).compareTo(ScheduleService.discoveryOrder(b.id))
+          : (a.weekIndex ?? a.dayIndex ?? 0).compareTo(
+              b.weekIndex ?? b.dayIndex ?? 0,
+            ),
     );
   }
 

@@ -102,6 +102,9 @@ for folder, edition in [("Discovery Teacher's Guide", 'discoveryTeacherGuideLoca
     locations.extend(['};', ''])
 (root / 'lib/data/repositories/discovery_pdf_mappings.dart').write_text('\n'.join(locations))
 
+# The online edition uses "of" where the older printed guide says "for".
+changes['discovery_31']['title'] = 'Judgment of Judah'
+
 # Page slices omit running heads, captions, and page numbers for missing stories.
 stories = {
     60: ('Sticking With It', 2, -3, 3, -2), 62: ('A Change of Mind', 0, -11, 1, -4),

@@ -15,6 +15,50 @@ class ScheduleService {
     const Duration(days: 6 + 119 * 7),
   );
 
+  // Discovery IDs reflect file import order. Each source starts with a
+  // non-lesson row, followed by 13 lessons. Preserve IDs used by saved notes.
+  static const _discoveryStarts = [
+    43,
+    85,
+    127,
+    71,
+    57,
+    113,
+    1,
+    141,
+    99,
+    29,
+    15,
+  ];
+  static const _perUnit = 13;
+  static final List<int> _discoveryIds = [
+    for (final first in _discoveryStarts)
+      for (var n = 0; n < _perUnit; n++) first + n,
+  ];
+
+  // Unit 10, lesson 3 is Judgment of Judah on Wednesday 23 December.
+  static final DateTime _discoveryStart = DateTime.utc(2026, 12, 21).subtract(
+    Duration(days: 7 * _discoveryIds.indexOf(31)),
+  );
+
+  // Regional weeks keep Monday keys. On Sunday, prepare for the coming
+  // Wednesday while Sunday School still shows today's lesson.
+  static DateTime studyDate(Track track, DateTime date) {
+    final day = DateTime.utc(date.year, date.month, date.day);
+    if (track == Track.daybreak) return day;
+    if (track == Track.discovery && day.weekday == DateTime.sunday) {
+      return day.add(const Duration(days: 1));
+    }
+    return day.subtract(Duration(days: day.weekday - DateTime.monday));
+  }
+
+  static int discoveryOrder(String id) {
+    final index = _discoveryIds.indexOf(
+      int.tryParse(id.replaceFirst('discovery_', '')) ?? -1,
+    );
+    return index < 0 ? _discoveryIds.length : index;
+  }
+
   static Iterable<Map<String, dynamic>> numberedWeeks() sync* {
     for (var n = 1; n <= 208; n++) {
       final week = cycleStart
@@ -28,6 +72,16 @@ class ScheduleService {
           'lesson_id': track == Track.search ? 'lesson_$n' : 'answer_$n',
         };
       }
+    }
+    for (final (i, id) in _discoveryIds.indexed) {
+      yield {
+        'series': Track.discovery.name,
+        'study_date': _discoveryStart
+            .add(Duration(days: 7 * i))
+            .toIso8601String()
+            .substring(0, 10),
+        'lesson_id': 'discovery_$id',
+      };
     }
   }
 
@@ -57,12 +111,16 @@ class ScheduleService {
   }
 
   int discoveryWeekIndexForDate(DateTime date) {
-    // Anchored so the current cycle aligns with live Discovery planning.
-    return _weekIndexFromAnchor(DateTime(2026, 2, 23), date);
+    return _weekIndexFromAnchor(
+      _discoveryStart,
+      studyDate(Track.discovery, date),
+    );
   }
 
   int weekIndexForTrackAt(Track track, DateTime date) {
     switch (track) {
+      case Track.discovery:
+        return discoveryWeekIndexForDate(date);
       case Track.beginners:
         // Adjusted to align current live planner position.
         return _weekIndexFromAnchor(DateTime(2025, 11, 2), date);

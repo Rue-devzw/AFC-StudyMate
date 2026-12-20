@@ -152,6 +152,11 @@ void main() {
             'study_date': '2026-10-05',
             'lesson_id': 'lesson_1',
           },
+          {
+            'series': 'discovery',
+            'study_date': '2026-12-21',
+            'lesson_id': 'special',
+          },
         ]),
       );
       expect(
@@ -167,6 +172,22 @@ void main() {
         'lesson_1',
       );
       expect(await c.lessonFor(Track.discovery, DateTime(2026, 10, 7)), null);
+      expect(
+        await c.lessonFor(
+          Track.discovery,
+          DateTime(2026, 12, 23),
+          includeSequence: true,
+        ),
+        'special',
+      );
+      expect(
+        await c.lessonFor(
+          Track.discovery,
+          DateTime(2026, 12, 30),
+          includeSequence: true,
+        ),
+        'discovery_32',
+      );
       await db.close();
       await directory.delete(recursive: true);
     },

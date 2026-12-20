@@ -6,7 +6,7 @@ This document covers the Android-specific release path for `org.afmsear.studymat
 
 - Create `keystore.properties` from `keystore.properties.example`
 - Place the release keystore at the configured path
-- Or use `scripts/android_release.sh create-keystore` to generate one locally
+- Use the registered upload key for updates. A new upload key must be registered with Play before use. The `storeFile` value may be absolute or relative to the configuration file.
 - Confirm the Play Console app uses package id `org.afmsear.studymate`
 - Confirm the app version in `pubspec.yaml`
 - Confirm `public/app-version.json` matches the same release version and build
@@ -64,4 +64,4 @@ scripts/android_release.sh build-apk
 - Cleartext traffic is disabled.
 - Notifications require runtime permission on supported Android versions.
 - User backup data is not stored in Firestore or Firebase Storage.
-- Release signing falls back to debug only when no keystore is configured, which is acceptable for local validation but not for Play Store submission.
+- Gradle leaves a release unsigned when no signing configuration is available. The helper requires the repository-root configuration. Verify the certificate against the Play upload certificate before uploading an update.

@@ -640,10 +640,7 @@ class PublishedCalendar {
     DateTime date, {
     bool includeSequence = false,
   }) async {
-    final day = DateTime.utc(date.year, date.month, date.day);
-    final keyDate = track == Track.daybreak
-        ? day
-        : day.subtract(Duration(days: day.weekday - 1));
+    final keyDate = ScheduleService.studyDate(track, date);
     final key = keyDate.toIso8601String().substring(0, 10);
     for (final row
         in await (includeSequence ? effectiveEntries() : entries())) {

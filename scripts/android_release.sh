@@ -105,9 +105,15 @@ validate_release_signing() {
   if [[ -z "${storeFile:-}" ]]; then
     echo "storeFile is missing in keystore.properties" >&2
     failures=1
-  elif [[ ! -f "$ROOT_DIR/$storeFile" ]]; then
-    echo "Keystore file not found: $ROOT_DIR/$storeFile" >&2
-    failures=1
+  else
+    local signing_file="$storeFile"
+    if [[ "$signing_file" != /* ]]; then
+      signing_file="$ROOT_DIR/$signing_file"
+    fi
+    if [[ ! -f "$signing_file" ]]; then
+      echo "Keystore file not found: $signing_file" >&2
+      failures=1
+    fi
   fi
 
   for required_key in storePassword keyAlias keyPassword; do

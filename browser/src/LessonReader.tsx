@@ -12,7 +12,13 @@ import {
 import { Icon } from "./Today";
 import { Scripture } from "./PassageReader";
 import { citations, label, type Passage } from "./scripture";
-import { labels, ReadingSession, type Lesson, type Unit } from "./domain";
+import {
+  discoveryOrder,
+  labels,
+  ReadingSession,
+  type Lesson,
+  type Unit,
+} from "./domain";
 import type { Vault } from "./storage";
 const DocumentReader = lazy(() => import("./DocumentReader"));
 type Tool = "contents" | "lessons" | "reading" | "options" | "display";
@@ -275,7 +281,11 @@ export function Reader({
       units
         .filter((u) => u.series === lesson.series)
         .flatMap((u) => u.lessons)
-        .sort((a, b) => a.order - b.order),
+        .sort((a, b) =>
+          lesson.series === "discovery"
+            ? discoveryOrder(a.id) - discoveryOrder(b.id)
+            : a.order - b.order,
+        ),
     [units, lesson.series],
   );
   const pos = all.findIndex((l) => l.id === lesson.id);

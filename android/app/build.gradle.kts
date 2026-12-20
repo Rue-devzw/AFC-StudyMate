@@ -11,7 +11,9 @@ plugins {
 }
 
 val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("keystore.properties")
+// Accept both the documented repository location and existing Android configs.
+val keystorePropertiesFile = rootProject.file("keystore.properties").takeIf { it.isFile }
+    ?: rootProject.file("../keystore.properties")
 if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use(keystoreProperties::load)
 }
@@ -37,7 +39,7 @@ android {
         create("release") {
             val storeFilePath = keystoreProperties.getProperty("storeFile")
             if (storeFilePath != null) {
-                storeFile = rootProject.file(storeFilePath)
+                storeFile = keystorePropertiesFile.parentFile.resolve(storeFilePath)
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
@@ -55,12 +57,10 @@ android {
 
     buildTypes {
         release {
-            // Use a real release keystore when available, but keep local release
-            // builds runnable until signing secrets are provisioned.
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            // An unsigned artifact can be signed separately with the registered
+            // upload key. Never label a debug-signed binary as a Play release.
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }

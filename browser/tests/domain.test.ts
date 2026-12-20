@@ -13,7 +13,7 @@ describe("agreed study behaviour", () => {
     const rows = effectiveSchedule([
       { series: "search", study_date: "2026-12-28", lesson_id: "special" },
     ]);
-    expect(rows.length).toBe(416);
+    expect(rows.filter((row) => row.series !== "discovery")).toHaveLength(416);
     for (const [day, n] of [
       [13, 119],
       [14, 120],
@@ -31,6 +31,39 @@ describe("agreed study behaviour", () => {
         "answer_" + n,
       );
     }
+  });
+  it("prepares Wednesday Discovery on Sunday and respects the regional calendar", () => {
+    const rows = effectiveSchedule([]).filter(
+      (row) => row.series === "discovery",
+    );
+    expect(new Set(rows.map((row) => row.lesson_id)).size).toBe(143);
+    const at = (date: string) =>
+      rows.find(
+        (row) =>
+          row.study_date ===
+          scheduledDate("discovery", new Date(date + "T12:00:00")),
+      )?.lesson_id;
+    expect(at("2026-12-19")).toBe("discovery_30");
+    expect(at("2026-12-20")).toBe("discovery_31");
+    expect(at("2026-12-23")).toBe("discovery_31");
+    expect(at("2026-12-30")).toBe("discovery_32");
+    expect(at("2027-03-03")).toBe("discovery_41");
+    expect(at("2027-03-10")).toBe("discovery_15");
+    const regional = {
+      series: "discovery" as const,
+      study_date: "2026-12-21",
+      lesson_id: "special",
+    };
+    expect(
+      effectiveSchedule([regional]).filter(
+        (r) => r.series === "discovery" && r.study_date === regional.study_date,
+      ),
+    ).toEqual([regional]);
+    const profile = createProfile("Ruth", "2026-12-20");
+    expect(catchUp(rows, profile, new Set(), "2026-12-23")).toHaveLength(0);
+    expect(
+      catchUp(rows, profile, new Set(), "2026-12-27").map((r) => r.lesson_id),
+    ).toEqual(["discovery_31"]);
   });
   it("follows Daybreak and Discovery, without enabling reminders", () => {
     const p = createProfile("Ruth", "2026-10-10");

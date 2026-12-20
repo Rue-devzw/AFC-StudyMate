@@ -35,14 +35,23 @@ void main() {
       expect(mondayIndex, sundayIndex + 1);
     });
 
-    test('discovery week index changes at Monday midnight', () {
-      final sunday = _FakeScheduleService(DateTime(2026, 3, 8, 23, 59));
-      final monday = _FakeScheduleService(DateTime(2026, 3, 9));
-
-      final sundayIndex = sunday.discoveryWeekIndex;
-      final mondayIndex = monday.discoveryWeekIndex;
-
-      expect(mondayIndex, sundayIndex + 1);
+    test('Sunday prepares Discovery for the coming Wednesday', () {
+      final service = ScheduleService();
+      final index = ScheduleService.discoveryOrder('discovery_31');
+      for (final day in [20, 21, 22, 23, 24, 25, 26]) {
+        expect(
+          service.discoveryWeekIndexForDate(DateTime(2026, 12, day)),
+          index,
+        );
+      }
+      expect(
+        service.discoveryWeekIndexForDate(DateTime(2026, 12, 19)),
+        index - 1,
+      );
+      expect(
+        service.discoveryWeekIndexForDate(DateTime(2026, 12, 27)),
+        index + 1,
+      );
     });
 
     test('answer, search, and primary pals align to current live cycle', () {

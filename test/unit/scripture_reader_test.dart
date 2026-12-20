@@ -255,6 +255,39 @@ void main() {
       );
       expect(sunday?.title, "God's Love");
       expect(sunday?.displayNumber, 120);
+      final discovery = await repo.getDiscoveryLessonForDate(
+        DateTime(2026, 12, 23),
+      );
+      expect(discovery?.title, 'Judgment of Judah');
+      expect(discovery?.id, 'discovery_31');
+      expect(discovery!.bibleReferences.first.displayText, 'Ezekiel 4:1-24:27');
+      for (final translation in Translation.values) {
+        final reading = await bible.getPassage(
+          discovery.bibleReferences.first,
+          translation,
+        );
+        expect((reading.first.chapter, reading.first.verse), (4, 1));
+        expect((reading.last.chapter, reading.last.verse), (24, 27));
+        expect(reading.map((v) => v.chapter).toSet(), hasLength(21));
+      }
+      expect(
+        (await repo.getDiscoveryLessonForDate(DateTime(2026, 12, 20)))?.id,
+        discovery.id,
+      );
+      expect(
+        (await repo.getDiscoveryLessonForDate(DateTime(2026, 12, 30)))?.id,
+        'discovery_32',
+      );
+      final sequence = (await repo.getLessonsForTrack(
+        Track.discovery,
+      )).map((l) => l.id).toList();
+      expect(
+        sequence,
+        ScheduleService.numberedWeeks()
+            .where((r) => r['series'] == 'discovery')
+            .map((r) => r['lesson_id']),
+      );
+      expect(sequence[sequence.indexOf('discovery_41') + 1], 'discovery_15');
       final passages = lessonPassages(sunday!).map((r) => r.displayText);
       expect(
         passages,
@@ -321,17 +354,50 @@ void main() {
     },
   );
 
+  Future<String> firstPageText(LessonPdfDocument guide) async {
+    final manifest =
+        jsonDecode(
+              await File('assets/data_packs/manifest.json').readAsString(),
+            )
+            as Map<String, dynamic>;
+    final asset = (manifest['bundles'] as List)
+        .cast<Map<String, dynamic>>()
+        .singleWhere(
+          (b) => b['logicalAssetPath'] == guide.path,
+        );
+    final bytes = gzip.decode(
+      await File(asset['compressedAssetPath'] as String).readAsBytes(),
+    );
+    final pdf = PdfDocument(inputBytes: bytes);
+    addTearDown(pdf.dispose);
+    return guideReadingText(pdf, guide.initialPage!);
+  }
+
+  test(
+    'Both Discovery editions open on the assigned Ezekiel reading',
+    () async {
+      const lesson = Lesson(
+        id: 'discovery_31',
+        track: Track.discovery,
+        title: 'Judgment of Judah',
+        bibleReferences: [],
+        payload: {},
+      );
+      const pdfs = LessonPdfRepository();
+      for (final edition in [
+        pdfs.studentPdfForLesson(lesson)!,
+        pdfs.teacherGuideForLesson(lesson)!,
+      ]) {
+        final text = await firstPageText(edition);
+        final refs = ScriptureReferenceParser.parseReferenceList(text);
+        expect(refs.map((r) => r.displayText), contains('Ezekiel 4:1-24:27'));
+      }
+    },
+  );
+
   test(
     'The actual Search 120 guide opens on God’s Love with linked passages',
     () async {
-      final bundles =
-          (jsonDecode(
-                    await File(
-                      'assets/data_packs/manifest.json',
-                    ).readAsString(),
-                  )
-                  as Map<String, dynamic>)['bundles']
-              as List;
       const lesson = Lesson(
         id: 'lesson_120',
         track: Track.search,
@@ -341,15 +407,7 @@ void main() {
         payload: {},
       );
       final guide = const LessonPdfRepository().teacherGuideForLesson(lesson)!;
-      final asset = bundles.cast<Map<String, dynamic>>().firstWhere(
-        (b) => b['logicalAssetPath'] == guide.path,
-      );
-      final bytes = gzip.decode(
-        await File(asset['compressedAssetPath'] as String).readAsBytes(),
-      );
-      final pdf = PdfDocument(inputBytes: bytes);
-      addTearDown(pdf.dispose);
-      final text = guideReadingText(pdf, guide.initialPage!);
+      final text = await firstPageText(guide);
       expect(text, contains('Lesson 120'));
       expect(text, contains(RegExp('God.s Love')));
       final refs = ScriptureReferenceParser.parseReferenceList(text);
@@ -429,11 +487,12 @@ void main() {
       );
       // No native bitmap arrives in this test, so the page loader continues
       // animating. Pump just the dialog and page transition frames.
-      Future<void> transition()async{
-        for(var frame=0;frame<8;frame++){
-          await tester.pump(const Duration(milliseconds:90));
+      Future<void> transition() async {
+        for (var frame = 0; frame < 8; frame++) {
+          await tester.pump(const Duration(milliseconds: 90));
         }
       }
+
       for (var i = 0; i < 60 && find.text('2 / 3').evaluate().isEmpty; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 30)),

@@ -467,12 +467,10 @@ export function App() {
     u.lessons.map((l) => ({ ...l, series: u.series })),
   );
   const currentIds = useMemo(() => {
-    const monday = scheduledDate("search", new Date(day + "T12:00:00"));
+    const date = new Date(day + "T12:00:00");
     return new Set(
       schedule
-        .filter(
-          (r) => r.study_date === (r.series === "daybreak" ? day : monday),
-        )
+        .filter((r) => r.study_date === scheduledDate(r.series, date))
         .map((r) => r.lesson_id),
     );
   }, [schedule, day]);

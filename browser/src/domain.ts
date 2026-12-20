@@ -83,6 +83,16 @@ export interface Schedule {
   series: Series;
   lesson_id: string;
 }
+// The source files were imported alphabetically. Use the printed unit order
+// and skip each unit introduction without changing progress or PDF IDs.
+const discoveryIds = [43, 85, 127, 71, 57, 113, 1, 141, 99, 29, 15].flatMap(
+  (first) => Array.from({ length: 13 }, (_, i) => "discovery_" + (first + i)),
+);
+export function discoveryOrder(id: string) {
+  const index = discoveryIds.indexOf(id);
+  return index < 0 ? discoveryIds.length : index;
+}
+
 // Search 120 (God's Love) falls on Sunday 20 December 2026.
 // Keys are Mondays. Use UTC for calendar arithmetic, never elapsed local hours.
 export function effectiveSchedule(published: Schedule[]): Schedule[] {
@@ -101,6 +111,15 @@ export function effectiveSchedule(published: Schedule[]): Schedule[] {
         });
     }
   }
+  // Wednesday 23 December 2026 is Unit 10, lesson 3, Judgment of Judah.
+  const anchor = discoveryOrder("discovery_31");
+  discoveryIds.forEach((lesson_id, index) => {
+    const study_date = new Date(Date.UTC(2026, 11, 21 + (index - anchor) * 7))
+      .toISOString()
+      .slice(0, 10);
+    if (!keys.has("discovery" + study_date))
+      rows.push({ series: "discovery", study_date, lesson_id });
+  });
   return rows.sort((a, b) => a.study_date.localeCompare(b.study_date));
 }
 export function localDate(d = new Date()): string {
@@ -112,7 +131,13 @@ export function monday(d = new Date()): string {
   return localDate(x);
 }
 export function scheduledDate(s: Series, d = new Date()): string {
-  return s === "daybreak" ? localDate(d) : monday(d);
+  if (s === "daybreak") return localDate(d);
+  if (s === "discovery" && d.getDay() === 0) {
+    const next = new Date(d);
+    next.setDate(next.getDate() + 1);
+    return localDate(next);
+  }
+  return monday(d);
 }
 export function createProfile(name: string, now = localDate()): Profile {
   return {
@@ -158,18 +183,15 @@ export function catchUp(
   today = localDate(),
 ): Schedule[] {
   const day = new Date(`${today}T12:00:00`);
-  const week = monday(day);
   return schedule.filter(
     (s) =>
       p.following[s.series] &&
-      s.study_date < (s.series === "daybreak" ? today : week) &&
+      s.study_date < scheduledDate(s.series, day) &&
       !completed.has(s.lesson_id) &&
       (p.periods[s.series] ?? []).some(
         (t) =>
           s.study_date >=
-            (s.series === "daybreak"
-              ? t.start
-              : monday(new Date(`${t.start}T12:00:00`))) &&
+            scheduledDate(s.series, new Date(`${t.start}T12:00:00`)) &&
           (!t.end || s.study_date < t.end),
       ),
   );

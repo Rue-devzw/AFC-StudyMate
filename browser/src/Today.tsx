@@ -1,5 +1,6 @@
 import {
   labels,
+  discoveryOrder,
   scheduledDate,
   series,
   type Profile,
@@ -129,7 +130,11 @@ export function Today({
           u.series === s && (scheduled || online || downloaded.includes(u.id)),
       )
       .flatMap((u) => u.lessons)
-      .sort((a, b) => a.order - b.order);
+      .sort((a, b) =>
+        s === "discovery"
+          ? discoveryOrder(a.id) - discoveryOrder(b.id)
+          : a.order - b.order,
+      );
     const current = list.find((l) => l.id === scheduled?.lesson_id);
     return {
       s,

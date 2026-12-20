@@ -139,7 +139,7 @@ class _DiscoveryIndexTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final lessonNumber = (lesson.weekIndex ?? (fallbackNumber - 1)) + 1;
+    final lessonNumber = lesson.displayNumber ?? fallbackNumber;
     final references = lesson.bibleReferences
         .map((e) => e.displayText)
         .join(', ');
@@ -193,7 +193,7 @@ List<Lesson> _filterLessons(List<Lesson> lessons, String query) {
   }
   final normalized = query.toLowerCase();
   return lessons.where((lesson) {
-    final lessonNumber = ((lesson.weekIndex ?? 0) + 1).toString();
+    final lessonNumber = (lesson.displayNumber ?? 0).toString();
     final title = lesson.title.toLowerCase();
     final references = lesson.bibleReferences
         .map((e) => e.displayText.toLowerCase())
